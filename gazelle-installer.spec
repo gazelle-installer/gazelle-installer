@@ -27,7 +27,7 @@ Requires:  qt6-qtsvg
 Requires:  dosfstools
 Requires:  gdisk
 Requires:  grub2-tools
-Requires:  grub2-efi-x64    %{_isa}
+Requires:  grub2-efi-x64
 Requires:  parted
 Requires:  ncurses-libs
 Requires:  polkit
