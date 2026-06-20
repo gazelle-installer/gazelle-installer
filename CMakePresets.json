@@ -26,6 +26,16 @@
 			}
 		},
 		{
+			"name": "fedora",
+			"displayName": "Fedora Linux configuration",
+			"description": "Build using Fedora toolchain/layout",
+			"inherits": "default",
+			"binaryDir": "${sourceDir}/_build_/fedora",
+			"cacheVariables": {
+				"USE_ZXCVBN": "OFF"
+			}
+		},
+		{
 			"name": "clang",
 			"displayName": "Clang configuration",
 			"description": "Compile using clang",
@@ -66,6 +76,10 @@
 			"configurePreset": "arch"
 		},
 		{
+			"name": "fedora",
+			"configurePreset": "fedora"
+		},
+		{
 			"name": "clang",
 			"configurePreset": "clang"
 		},
@@ -99,6 +113,13 @@
 			"steps": [
 				{ "type": "configure", "name": "arch" },
 				{ "type": "build", "name": "arch" }
+			]
+		},
+		{
+			"name": "fedora",
+			"steps": [
+				{ "type": "configure", "name": "fedora" },
+				{ "type": "build", "name": "fedora" }
 			]
 		},
 		{
