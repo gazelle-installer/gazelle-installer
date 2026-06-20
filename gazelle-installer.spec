@@ -20,6 +20,7 @@ BuildRequires: qt6-linguist
 BuildRequires: qt6-qttools-devel
 BuildRequires: qt6-qtsvg-devel
 BuildRequires: ncurses-devel
+BuildRequires: chrpath
 
 Requires:  qt6-qtbase       >= 6.8
 Requires:  qt6-qtsvg
@@ -68,6 +69,9 @@ cmake --build build --config Release
 # Binary and library
 install -Dpm 0755 "build/Release/minstall"          "%{buildroot}%{_bindir}/minstall"
 install -Dpm 0755 "build/qtui/Release/libqtui.so"   "%{buildroot}%{_libdir}/libqtui.so"
+
+# Strip build-directory RPATH from the binary
+chrpath -d "%{buildroot}%{_bindir}/minstall" 2>/dev/null || :
 
 # Scripts
 install -Dpm 0755 "scripts/minstall-launcher"   "%{buildroot}%{_bindir}/minstall-launcher"
