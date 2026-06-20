@@ -57,10 +57,12 @@ Base::Base(MProcess &mproc, Core &mcore, PartMan &pman,
         );
 
     archLive = QFileInfo::exists(u"/run/archiso/airootfs"_s);
+    fedoraLive = QFileInfo::exists(u"/run/rootfsbase"_s);
+    const bool layeredLive = archLive || fedoraLive;
     if (archLive && QFileInfo(u"/usr/bin/live-to-installed"_s).isExecutable()) {
         liveToInstalled = u"/usr/bin/live-to-installed"_s;
     }
-    rootBase = archLive ? u"/"_s : u"/live/aufs"_s;
+    rootBase = layeredLive ? u"/"_s : u"/live/aufs"_s;
     homeSource = rootBase + u"/home"_s;
 
     bootSource = rootBase + u"/boot"_s;
@@ -68,12 +70,12 @@ Base::Base(MProcess &mproc, Core &mcore, PartMan &pman,
         if (QFileInfo::exists(path)) rootSources << path;
     };
     addIfExists(rootBase + u"/bin"_s);
-    if (!archLive) {
+    if (!layeredLive) {
         addIfExists(rootBase + u"/dev"_s);
     }
     addIfExists(rootBase + u"/etc"_s);
     addIfExists(rootBase + u"/lib"_s);
-    if (!archLive) {
+    if (!layeredLive) {
         addIfExists(rootBase + u"/media"_s);
         addIfExists(rootBase + u"/mnt"_s);
     }
@@ -96,6 +98,9 @@ Base::Base(MProcess &mproc, Core &mcore, PartMan &pman,
     QString infile;
     if (archLive) {
         infile = u"/run/archiso/bootmnt/arch/x86_64/airootfs.md5"_s; // fall back to du if metadata is unavailable
+    } else if (QFileInfo::exists(u"/run/rootfsbase"_s)) {
+        // Fedora LiveOS — no linuxfs.info; fall back to du for size estimation
+        infile.clear();
     } else {
         infile = sqtoram + "/linuxfs.info"_L1;
         if (!QFile::exists(infile)) {
@@ -138,7 +143,7 @@ Base::Base(MProcess &mproc, Core &mcore, PartMan &pman,
     }
     // Account for file system formatting
     struct statvfs svfs;
-    const QString statvfsPath = archLive ? rootBase : u"/live/linux"_s;
+    const QString statvfsPath = layeredLive ? rootBase : u"/live/linux"_s;
     if (statvfs(statvfsPath.toUtf8().constData(), &svfs) == 0) {
         sourceInodes = svfs.f_files - svfs.f_ffree; // Will also be used for progress bar.
     }
@@ -383,8 +388,8 @@ void Base::copyLinux(bool skiphome)
     // setup and start the process
     QString prog = u"cp"_s;
     QStringList args("-av");
-    const bool useRsync = sync || archLive;
-    const bool trackRsyncProgress = useRsync && archLive;
+    const bool useRsync = sync || layeredLive;
+    const bool trackRsyncProgress = useRsync && layeredLive;
     if (useRsync) {
         prog = "rsync"_L1;
         if (sync) args << u"--delete"_s;
@@ -395,7 +400,7 @@ void Base::copyLinux(bool skiphome)
         for (const auto &exclude : homeExcludes) {
             args << u"--exclude=/root/"_s + exclude;
         }
-        if (archLive) {
+        if (layeredLive) {
             args << u"--exclude=/dev/*"_s
                 << u"--exclude=/proc/*"_s
                 << u"--exclude=/sys/*"_s

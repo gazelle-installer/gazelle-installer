@@ -107,12 +107,32 @@ void CheckMD5::check(QPromise<CheckResult> &promise) const noexcept
     }
     const bool archMedia = !archIsoBase.isEmpty();
 
+    // Fedora LiveOS detection
+    QString fedoraIsoBase;
+    if (QFileInfo::exists(u"/run/rootfsbase"_s)) {
+        const QStringList fedoraBases = {
+            u"/run/initramfs/live"_s,
+            u"/run/rootfsbase"_s
+        };
+        for (const QString &candidate : fedoraBases) {
+            if (QFileInfo::exists(candidate + u"/LiveOS/squashfs.img"_s)) {
+                fedoraIsoBase = candidate;
+                break;
+            }
+        }
+    }
+    const bool fedoraMedia = !fedoraIsoBase.isEmpty();
+
     QString path;
     QString sqfile;
     if (archMedia) {
         // Arch ISO layout uses airootfs.sfs alongside its checksum.
         path = archIsoBase;
         sqfile = archSqName.isEmpty() ? u"airootfs.sfs"_s : archSqName;
+    } else if (fedoraMedia) {
+        // Fedora LiveOS layout uses LiveOS/squashfs.img
+        path = fedoraIsoBase;
+        sqfile = u"LiveOS/squashfs.img"_s;
     } else {
         const MIni liveInfo(u"/live/config/initrd.out"_s, MIni::ReadOnly);
         const QString &sqtoram = liveInfo.getString(u"TORAM_MP"_s, u"/live/to-ram"_s)
@@ -130,12 +150,18 @@ void CheckMD5::check(QPromise<CheckResult> &promise) const noexcept
         size_t blksize;
     };
     std::vector<HashTarget> targets;
-    // For Arch, prefer SHA-512 checksums; fall back to MD5 if unavailable.
-    const bool useSha512 = archMedia && QDirIterator(path, {u"*.sha512"_s}, QDir::Files).hasNext();
+    // For non-MX live media (Arch, Fedora), prefer SHA-512/SHA-256 checksums;
+    // fall back to MD5 if unavailable.
+    const bool useStrongHash = (archMedia || fedoraMedia)
+        && (QDirIterator(path, {u"*.sha512"_s}, QDir::Files).hasNext()
+            || QDirIterator(path, {u"*.sha256"_s}, QDir::Files).hasNext());
     // Obtain a list of hashes and their files.
-    QDirIterator it(path, {useSha512 ? u"*.sha512"_s : u"*.md5"_s}, QDir::Files);
+    const QStringList hashGlobs = useStrongHash
+        ? QStringList{u"*.sha512"_s, u"*.sha256"_s}
+        : QStringList{u"*.md5"_s};
+    QDirIterator it(path, hashGlobs, QDir::Files);
     QStringList missing(sqfile);
-    if (!archMedia && (!QFile::exists(u"/live/config/did-toram"_s) || QFile::exists(u"/live/config/toram-all"_s))) {
+    if (!archMedia && !fedoraMedia && (!QFile::exists(u"/live/config/did-toram"_s) || QFile::exists(u"/live/config/toram-all"_s))) {
         missing << u"vmlinuz"_s << u"initrd.gz"_s;
     }
     size_t bufsize = 0;

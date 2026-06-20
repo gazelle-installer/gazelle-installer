@@ -69,6 +69,8 @@ PartMan::PartMan(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, Crypto &cman,
     const bool archLive = QFileInfo::exists(u"/run/archiso/airootfs"_s);
     if (archLive) {
         volSpecs[u"/"_s] = {u"rootMXarch"_s};
+    } else if (QFileInfo::exists(u"/run/rootfsbase"_s)) {
+        volSpecs[u"/"_s] = {u"rootFEDORA"_s};
     } else {
         volSpecs[u"/"_s] = {"root"_L1 + projShort + appConf.getString(u"Version"_s)};
     }
@@ -106,7 +108,8 @@ PartMan::PartMan(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, Crypto &cman,
     const MIni livecfg(u"/live/config/initrd.out"_s, MIni::ReadOnly);
     bootUUID = livecfg.getString(u"BOOT_UUID"_s);
     // Fallback: detect live boot partition from /proc/mounts when BOOT_UUID is unavailable.
-    // Checks both the Debian/MX live-boot mountpoint and the Arch (archiso) mountpoint.
+    // Checks the Debian/MX live-boot mountpoint, Arch (archiso) mountpoint,
+    // and Fedora live mountpoint.
     if (bootUUID.isEmpty()) {
         QFile mounts(u"/proc/mounts"_s);
         if (mounts.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -114,7 +117,8 @@ PartMan::PartMan(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, Crypto &cman,
                 const QList<QByteArray> parts = line.split(' ');
                 if (parts.size() > 1
                     && (parts.at(1) == "/live/boot-dev"
-                        || parts.at(1) == "/run/archiso/bootmnt")) {
+                        || parts.at(1) == "/run/archiso/bootmnt"
+                        || parts.at(1) == "/run/install")) {
                     bootPartPath = QString::fromLatin1(parts.at(0));
                     break;
                 }

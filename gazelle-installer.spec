@@ -29,6 +29,7 @@ Requires:  grub2-efi-x64    %{_isa}
 Requires:  parted
 Requires:  ncurses-libs
 Requires:  polkit
+Requires:  polkit-qt6-1
 
 # Optional runtime features
 Recommends: cryptsetup
@@ -40,6 +41,13 @@ Gazelle Installer is a Qt 6 GUI installer originally developed for MX Linux
 and antiX. It provides partitioning (MBR/GPT), encryption (LUKS), bootloader
 (GRUB) setup, and user/session configuration through an intuitive graphical
 interface. This package adapts the installer for Fedora-based systems.
+
+Fedora-specific adaptations:
+- Disables zxcvbn password strength estimation (not packaged on Fedora)
+- Drops os-prober dependency (removed from Fedora)
+- Detects Fedora live media via /run/rootfsbase
+- Ships oobe.service for first-boot wizard (systemd, not sysvinit)
+- locales.template installed to /usr/share/gazelle-installer/
 
 %prep
 %autosetup -n %{pkg_name}-v%{version}
@@ -94,10 +102,24 @@ mkdir -p "%{buildroot}%{_sysconfdir}/skel/Desktop"
 ln -s "%{_datadir}/applications/minstall.desktop" \
     "%{buildroot}%{_sysconfdir}/skel/Desktop/Installer.desktop"
 
+# OOBE systemd service
+install -Dpm 0644 "service/oobe.service" "%{buildroot}%{_unitdir}/oobe.service"
+
 %check
 # No automated tests yet — verify the binary was built and linked
 test -x "%{buildroot}%{_bindir}/minstall"
 ldd "%{buildroot}%{_bindir}/minstall" > /dev/null 2>&1
+
+%post
+# Enable oobe service on new installs (for first-boot wizard on live media)
+if [ $1 -eq 1 ]; then
+    systemctl enable oobe.service 2>/dev/null || :
+fi
+
+%preun
+if [ $1 -eq 0 ]; then
+    systemctl disable oobe.service 2>/dev/null || :
+fi
 
 %files
 %license LICENSE NOTICE
@@ -115,12 +137,14 @@ ldd "%{buildroot}%{_bindir}/minstall" > /dev/null 2>&1
 %{_datadir}/polkit-1/actions/org.mxlinux.pkexec.minstall-launcher.policy
 %{_mandir}/man1/minstall.1*
 %config(noreplace) %{_sysconfdir}/skel/Desktop/Installer.desktop
+%{_unitdir}/oobe.service
 
 %changelog
 * Sat Jun 20 2026 Adrian <adrian@mxlinux.org> - 26.06-1
 - Initial Fedora package (based on Debian/Arch packaging)
-- Adapted from gazelle-installer v26.06
 - Disabled zxcvbn (not packaged for Fedora)
 - Dropped os-prober dependency (not available on Fedora)
-- Dropped sysvinit oobe script (Fedora uses systemd)
+- Dropped sysvinit oobe init script (Fedora uses systemd; ships oobe.service instead)
 - locales.template moved to %%{_datadir}/%%{pkg_name}/ (was /usr/share/antiX/)
+- Fedora live detection via /run/rootfsbase (minstall-launcher, C++ live paths)
+- root partition label set to rootFEDORA when booted from Fedora LiveOS

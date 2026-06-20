@@ -6,7 +6,7 @@
 # based on mx-pkexec wrapper
 
 # exit early if not live or parameter given
-if [ -n "$1" ] || { ! grep -sq 'lowerdir=/live/linux' /proc/mounts && ! grep -sq 'lowerdir=/run/archiso/airootfs' /proc/mounts; }; then
+if [ -n "$1" ] || { ! grep -sq 'lowerdir=/live/linux' /proc/mounts && ! grep -sq 'lowerdir=/run/archiso/airootfs' /proc/mounts && ! [ -d /run/rootfsbase ]; }; then
     echo ""
     echo "INFORMATION: Non-live enviroment or options not supported"
     echo "             use alternate authentication to launch installer"
@@ -79,7 +79,7 @@ else
     # root user
 
     # restrict PATH for security
-    if [ -e /run/archiso/airootfs ] || [ ! -d /usr/sbin ]; then
+    if [ -e /run/archiso/airootfs ] || [ -d /run/rootfsbase ] || [ ! -d /usr/sbin ]; then
         PATH="/usr/bin:/usr/local/bin"
     else
         PATH="/usr/bin:/usr/sbin:/usr/local/bin"

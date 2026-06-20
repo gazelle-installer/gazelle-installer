@@ -1,12 +1,12 @@
 [Unit]
-Description=finish oem user setup
+Description=Finish OEM user setup (first-boot wizard)
 After=local-fs.target
-Before=lightdm.service sddm.service gdm.service plasmalogin.service
+Before=display-manager.service
 
 [Service]
 Type=oneshot
-ExecStart=/etc/init.d/oobe start
-ExecStop=/bin/true
+ExecStart=/usr/bin/oobe.sh
+RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target
