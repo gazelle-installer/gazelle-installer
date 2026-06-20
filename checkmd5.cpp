@@ -222,7 +222,7 @@ void CheckMD5::check(QPromise<CheckResult> &promise) const noexcept
         }
         posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
 
-        QCryptographicHash hash(useSha512 ? QCryptographicHash::Sha512 : QCryptographicHash::Md5);
+        QCryptographicHash hash(useStrongHash ? QCryptographicHash::Sha512 : QCryptographicHash::Md5);
         bool okIO = true;
         for (off_t remain = target.size; remain>0 && !promise.isCanceled();) {
             const ssize_t rlen = read(fd, buffer, target.blksize);

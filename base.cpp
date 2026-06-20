@@ -388,8 +388,8 @@ void Base::copyLinux(bool skiphome)
     // setup and start the process
     QString prog = u"cp"_s;
     QStringList args("-av");
-    const bool useRsync = sync || layeredLive;
-    const bool trackRsyncProgress = useRsync && layeredLive;
+    const bool useRsync = sync || archLive || fedoraLive;
+    const bool trackRsyncProgress = useRsync && (archLive || fedoraLive);
     if (useRsync) {
         prog = "rsync"_L1;
         if (sync) args << u"--delete"_s;
@@ -400,7 +400,7 @@ void Base::copyLinux(bool skiphome)
         for (const auto &exclude : homeExcludes) {
             args << u"--exclude=/root/"_s + exclude;
         }
-        if (layeredLive) {
+        if (archLive || fedoraLive) {
             args << u"--exclude=/dev/*"_s
                 << u"--exclude=/proc/*"_s
                 << u"--exclude=/sys/*"_s

@@ -17,6 +17,7 @@ BuildRequires: ninja-build
 BuildRequires: gcc-c++
 BuildRequires: qt6-qtbase-devel >= 6.8
 BuildRequires: qt6-linguist
+BuildRequires: qt6-qttools-devel
 BuildRequires: qt6-qtsvg-devel
 BuildRequires: ncurses-devel
 
@@ -60,7 +61,7 @@ cmake -B build -G "Ninja Multi-Config" \
     -DUSE_ZXCVBN=OFF \
     -DGAZELLE_VERSION_SOURCE=tag \
     -DGAZELLE_VERSION_TAG="%{version}" \
-    %{_sourcedir}
+    .
 cmake --build build --config Release
 
 %install
