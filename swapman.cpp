@@ -21,6 +21,7 @@
 #include <sys/sysinfo.h>
 #include <sys/stat.h>
 #include <QFileInfo>
+#include <QScopedValueRollback>
 #include <QDir>
 #include "mprocess.h"
 #include "core.h"
@@ -55,6 +56,7 @@ SwapMan::SwapMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui,
             "<p>"_L1 + QCoreApplication::translate("MInstall", "Zram swap is a method of putting swap space in RAM.  A compressed swap device is placed in RAM.  It may be used in conjunction with other forms of swap, or on its own.") + "</p>"_L1;
     page.checkInput = [this]() -> ui::FormError {
         if (swapFile.value().toBool() && !validLocation) return {&path, tr("Invalid location"), {}};
+        if (swapFile.value().toBool() && !size.maximum) return {&size, tr("No space available for a swap file."), {}};
         return {};
     };
     reset.activate = [this] { sizeResetClicked(); };
@@ -91,13 +93,14 @@ void SwapMan::updateZram()
 void SwapMan::manageConfig(MSettings &config) noexcept
 {
     config.setSection(u"Swap"_s, gui.widgetStack->widget(Wizard::SWAP));
+    QScopedValueRollback guard(loading, !config.isSave());
     page.manageConfig(config);
 }
 
 void SwapMan::selectSwapFile(bool enabled, bool hibernation)
 {
     swapFile.setValue(enabled);
-    hibernate.setValue(enabled && hibernate.enabled && hibernation);
+    builderHibernation = enabled && hibernation;
 }
 
 void SwapMan::setupDefaults() noexcept
@@ -106,6 +109,10 @@ void SwapMan::setupDefaults() noexcept
     swapFile.setValue(checkSwapFileBox && noSwap);
     zram.setValue(zram.enabled && checkZramSwapBox && noSwap);
     setupBounds();
+    if (builderHibernation) {
+        hibernate.setValue(hibernate.enabled && *builderHibernation);
+        builderHibernation.reset();
+    }
     sizeResetClicked();
 }
 
@@ -115,7 +122,7 @@ void SwapMan::setupBounds()
     const auto name = path.value().toString().trimmed();
     const auto *device = QDir::isAbsolutePath(name) ? partman.findHostDev(QDir::cleanPath(name)) : nullptr;
     const int maximum = device ? qBound(qint64(0), qint64((device->size - partman.volSpecTotal(device->usefor).minimum) / MB), qint64(INT_MAX)) : 0;
-    validLocation = maximum > 0;
+    validLocation = device != nullptr;
     path.setEnabled(active);
     size.setEnabled(active);
     reset.setEnabled(active);
@@ -239,7 +246,7 @@ void SwapMan::spinSizeChanged(int i) noexcept
 
 void SwapMan::checkHibernationClicked(bool checked) noexcept
 {
-    if (checked) {
+    if (checked && !loading) {
         const int irec = (int)(recommended(hibernate.value().toBool()) / MB);
         if(size.value().toInt() < irec) size.setValue(irec);
     }

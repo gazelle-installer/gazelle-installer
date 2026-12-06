@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <QDebug>
 #include <QLocale>
+#include <QCheckBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -54,6 +55,11 @@
 #include "crypto.h"
 #include "autopart.h"
 #include "partman.h"
+#include "mtreeview.h"
+#include "wizardsteps.h"
+#include <QToolButton>
+#include <QHeaderView>
+#include <QGridLayout>
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -87,31 +93,94 @@ PartMan::PartMan(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, Crypto &cman,
     volSpecs[u"SWAP"_s] = {"swap"_L1 + projShort};
     brave = appArgs.isSet(u"brave"_s);
 
-    gui.treePartitions->setModel(this);
-    gui.treePartitions->setItemDelegate(new ItemDelegate);
-    gui.treePartitions->header()->setMinimumSectionSize(5);
-    gui.treePartitions->setContextMenuPolicy(Qt::CustomContextMenu);
-    showAdvancedFields(gui.pushAdvancedFields->isChecked());
-    connect(gui.treePartitions, &QTreeView::customContextMenuRequested, this, &PartMan::treeMenu);
-    connect(gui.treePartitions->selectionModel(), &QItemSelectionModel::selectionChanged, this, &PartMan::treeSelChange);
-    connect(gui.pushAdvancedFields, &QToolButton::toggled, this, &PartMan::showAdvancedFields);
-    connect(gui.pushPartClear, &QToolButton::clicked, this, &PartMan::partClearClick);
-    connect(gui.pushPartAdd, &QToolButton::clicked, this, &PartMan::partAddClick);
-    connect(gui.pushPartRemove, &QToolButton::clicked, this, &PartMan::partRemoveClick);
-    connect(gui.pushPartReload, &QToolButton::clicked, this, &PartMan::partReloadClick);
-    connect(gui.pushPartManRun, &QToolButton::clicked, this, &PartMan::partManRunClick);
-    connect(this, &PartMan::dataChanged, this, &PartMan::treeItemChange);
-    gui.pushPartAdd->setEnabled(false);
-    gui.pushPartRemove->setEnabled(false);
-    gui.pushPartClear->setEnabled(false);
-
-    gui.pushGrid->setChecked(gui.treePartitions->grid());
-    connect(gui.pushGrid, &QToolButton::toggled, gui.treePartitions, &MTreeView::setGrid);
-
-    // Hide encryption options if cryptsetup not present.
-    if (!crypto.supported()) {
-        gui.treePartitions->setColumnHidden(COL_ENCRYPT, true);
-    }
+    partitions.title = QCoreApplication::translate("MeInstall", "Choose partitions");
+    partitions.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Choose Partitions") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The partition list allows you to choose what partitions are used for this installation.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Device</i> - This is the block device name that is, or will be, assigned to the created partition.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Size</i> - The size of the partition. This can only be changed on a new layout.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Use For</i> - To use this partition in an installation, you must select something here.")
+            + "<table border='1'>"_L1
+            "<tr><td>FORMAT</td><td>"_L1 + QCoreApplication::translate("MInstall", "Format without mounting") + "</td></tr>"_L1
+            "<tr><td>BIOS-GRUB</td><td>"_L1 + QCoreApplication::translate("MInstall", "BIOS Boot GPT partition for GRUB") + "</td></tr>"_L1
+            "<tr><td>ESP</td><td rowspan='2'>"_L1 + QCoreApplication::translate("MInstall", "EFI System Partition") + "</td></tr>"_L1
+            "<tr><td>/boot/efi</td></tr>"_L1
+            "<tr><td>/boot</td><td>"_L1 + QCoreApplication::translate("MInstall", "Boot manager") + "</td></tr>"_L1
+            "<tr><td>/</td><td>"_L1 + QCoreApplication::translate("MInstall", "System root") + "</td></tr>"_L1
+            "<tr><td>/home</td><td>"_L1 + QCoreApplication::translate("MInstall", "User data") + "</td></tr>"_L1
+            "<tr><td>/usr</td><td>"_L1 + QCoreApplication::translate("MInstall", "Static data") + "</td></tr>"_L1
+            "<tr><td>/var</td><td>"_L1 + QCoreApplication::translate("MInstall", "Variable data") + "</td></tr>"_L1
+            "<tr><td>/tmp</td><td>"_L1 + QCoreApplication::translate("MInstall", "Temporary files") + "</td></tr>"_L1
+            "<tr><td>/swap</td><td>"_L1 + QCoreApplication::translate("MInstall", "Swap files") + "</td></tr>"_L1
+            "<tr><td>SWAP</td><td>"_L1 + QCoreApplication::translate("MInstall", "Swap partition") + "</td></tr>"_L1
+            "</table>"_L1
+            + QCoreApplication::translate("MInstall", "In addition to the above, you can also type your own mount point. Custom mount points must start with a slash (\"/\").") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Label</i> - The label that is assigned to the partition once it has been formatted.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Encrypt</i> - Use LUKS encryption for this partition. The password applies to all partitions selected for encryption.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Format</i> - This is the partition's format. Available formats depend on what the partition is used for."
+                " When working with an existing layout, you may be able to preserve the format of the partition by selecting <b>Preserve</b>.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "Selecting <b>Preserve /home</b> for the root partition preserves the contents of the /home directory, deleting everything else."
+                " This option can only be used when /home is on the same partition as the root partition.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The ext2, ext3, ext4, jfs, xfs and btrfs Linux filesystems are supported and ext4 is recommended.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Check</i> - Check and correct for bad blocks on the drive (not supported for all formats)."
+                " This is very time consuming, so you may want to skip this step unless you suspect that your drive has bad blocks.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Mount Options</i> - This specifies mounting options that will be used for this partition.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Dump</i> - Instructs the dump utility to include this partition in the backup.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "<i>Pass</i> - The sequence in which this file system is to be checked at boot. If zero, the file system is not checked.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Menus and actions") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "A variety of actions are available by right-clicking any drive or partition item in the list.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "The buttons to the right of the list can also be used to manipulate the entries.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The installer cannot modify the layout already on the drive."
+                " To create a custom layout, mark the drive for a new layout with the <b>New layout</b> menu action"
+                " or button (%1). This clears the existing layout.").arg(u"<img src=':/edit-clear-all'/>"_s) + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Basic layout requirements") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "%1 requires a root partition. The swap partition is optional but highly recommended."
+                " If you want to use the Suspend-to-Disk feature of %1, you will need a swap partition that is larger than your physical memory size.").arg(project) + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "If you choose a separate /home partition it will be easier for you to upgrade in the future,"
+                " but this will not be possible if you are upgrading from an installation that does not have a separate home partition.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Active partition") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "For the installed operating system to boot, the appropriate partition (usually the boot or root partition) must be the marked as active.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The active partition of a drive can be chosen using the <b>Active partition</b> menu action.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "A partition with an asterisk (*) next to its device name is, or will become, the active partition.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "EFI System Partition") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If your system uses the Extensible Firmware Interface (EFI), a partition known as the EFI System Partition (ESP) is required for the system to boot.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "These systems do not require any partition marked as Active, but instead require a partition formatted with a FAT file system, marked as an ESP.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "Most systems built within the last 10 years use EFI.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Boot partition") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "This partition is generally only required for root partitions on virtual devices such as encrypted, LVM or software RAID volumes.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "It contains a basic kernel and drivers used to access the encrypted disk or virtual devices.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "BIOS-GRUB partition") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "When using a GPT-formatted drive on a non-EFI system, a 1MB BIOS boot partition is required when using GRUB.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Need help creating a layout?") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Just right-click on a drive and select <b>Layout Builder</b> from the menu. This can create a layout similar to that of the regular install.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Upgrading") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "To upgrade from an existing Linux installation, select the same home partition as before and select <b>Preserve</b> as the format.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "If you do not use a separate home partition, select <b>Preserve /home</b> on the root file system entry to preserve the existing /home directory located on your root partition."
+                " The installer will only preserve /home, and will delete everything else. As a result, the installation will take much longer than usual.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Preferred Filesystem Type") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "For %1, you may choose to format the partitions as ext2, ext3, ext4, f2fs, jfs, xfs or btrfs.").arg(project) + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "Additional compression options are available for drives using btrfs."
+                " Lzo is fast, but the compression is lower. Zlib is slower, with higher compression.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "System partition management tool") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "For more control over the drive layouts (such as modifying the existing layout on a disk), click the"
+                " partition management button (%1). This will run the operating system's partition management tool,"
+                " which will allow you to create the exact layout you need.").arg(u"<img src=':/partitionmanager'/>"_s) + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Encryption") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Encryption is possible via LUKS. A password is required.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "A separate unencrypted boot partition is required.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "To preserve an encrypted partition, right-click on it and select <b>Unlock</b>. In the dialog that appears, enter a name for the virtual device and the password."
+                " When the device is unlocked, the name you chose will appear under <i>Virtual Devices</i>, with similar options to that of a regular partition.") + "</p><p>"_L1
+            + QCoreApplication::translate("MInstall", "For the encrypted partition to be unlocked at boot, it needs to be added to the crypttab file. Use the <b>Add to crypttab</b> menu action to do this.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Other partitions") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The installer allows other partitions to be created or used for other purposes, however be mindful that older systems cannot handle drives with more than 4 partitions.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Subvolumes") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Some file systems, such as Btrfs, support multiple subvolumes in a single partition."
+                " These are not physical subdivisions, and so their order does not matter.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "Use the <b>Scan subvolumes</b> menu action to search an existing Btrfs partition for subvolumes."
+                " To create a new subvolume, use the <b>New subvolume</b> menu action.") + "</p><p>"_L1
+            + QCoreApplication::translate("MInstall", "Existing subvolumes can be preserved, however the name must remain the same.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Virtual Devices") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If the installer detects any virtual devices such as opened LUKS partitions, LVM logical volumes or software-based RAID volumes, they may be used for the installation.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The use of virtual devices (beyond preserving encrypted file systems) is an advanced feature. You may have to edit some files (eg. initramfs, crypttab, fstab) to ensure the virtual devices used are created upon boot.") + "</p>"_L1;
 
     // UUID of the device that the live system is booted from.
     const MIni livecfg(u"/live/config/initrd.out"_s, MIni::ReadOnly);
@@ -133,6 +202,72 @@ PartMan::PartMan(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, Crypto &cman,
         }
     }
 }
+QWidget *PartMan::createPartitionEditor(QWidget *parent)
+{
+    auto *box = new QGroupBox(partitions.title, parent);
+    auto *layout = new QGridLayout(box);
+    layout->setSpacing(0);
+    tree = new MTreeView(box);
+    tree->setObjectName(u"treePartitions"_s);
+    box->setFocusProxy(tree);
+    layout->addWidget(tree, 0, 0, 13, 1);
+    layout->setRowStretch(8, 1);
+    auto button = [box, layout](int row, const QString &icon, const QString &tip) {
+        auto *control = new QToolButton(box);
+        control->setIcon(QIcon(icon));
+        control->setToolTip(tip);
+        control->setAccessibleName(tip);
+        layout->addWidget(control, row, 1);
+        return control;
+    };
+    clearButton = button(1, u":/edit-clear-all"_s, QCoreApplication::translate("MeInstall", "Mark the selected drive to be cleared for a new layout."));
+    auto *grid = button(5, u":/show-grid"_s, QCoreApplication::translate("MeInstall", "Show Grid"));
+    grid->setCheckable(true);
+    grid->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
+    auto *manager = button(12, u":/partitionmanager"_s, QCoreApplication::translate("MeInstall", "Run the partition management application of this operating system."));
+    removeButton = button(3, u":/list-remove"_s, QCoreApplication::translate("MeInstall", "Remove an existing entry from the layout. This only works with entries to a new layout."));
+    auto *reload = button(11, u":/view-refresh"_s, QCoreApplication::translate("MeInstall", "Query the operating system and reload the layouts of all drives."));
+    addButton = button(2, u":/list-add"_s, QCoreApplication::translate("MeInstall", "Add a new partition entry. This only works with a new layout."));
+    auto *advancedFields = button(6, u":/advanced-fields"_s, QCoreApplication::translate("MeInstall", "Show advanced fields."));
+    advancedFields->setCheckable(true);
+    tree->setModel(this);
+    tree->setItemDelegate(new ItemDelegate(tree));
+    tree->header()->setMinimumSectionSize(5);
+    tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    showAdvancedFields(advancedFields->isChecked());
+    connect(tree, &QTreeView::customContextMenuRequested, this, &PartMan::treeMenu);
+    connect(tree->selectionModel(), &QItemSelectionModel::selectionChanged, this, &PartMan::treeSelChange);
+    connect(advancedFields, &QToolButton::toggled, this, &PartMan::showAdvancedFields);
+    connect(clearButton, &QToolButton::clicked, this, &PartMan::partClearClick);
+    connect(addButton, &QToolButton::clicked, this, &PartMan::partAddClick);
+    connect(removeButton, &QToolButton::clicked, this, &PartMan::partRemoveClick);
+    connect(reload, &QToolButton::clicked, this, &PartMan::partReloadClick);
+    connect(manager, &QToolButton::clicked, this, &PartMan::partManRunClick);
+    connect(this, &PartMan::dataChanged, this, &PartMan::treeItemChange);
+    addButton->setEnabled(false);
+    removeButton->setEnabled(false);
+    clearButton->setEnabled(false);
+
+    grid->setChecked(tree->grid());
+    connect(grid, &QToolButton::toggled, tree, &MTreeView::setGrid);
+
+    // Hide encryption options if cryptsetup not present.
+    if (!crypto.supported()) {
+        tree->setColumnHidden(COL_ENCRYPT, true);
+    }
+
+    return box;
+}
+
+std::vector<PartMan::Device *> PartMan::editableDevices() const
+{
+    std::vector<Device *> devices;
+    for (Iterator it(*this); Device *device = *it; it.next()) {
+        if (device->type != Device::VIRTUAL_DEVICES && (brave || !device->flags.bootRoot)) devices.push_back(device);
+    }
+    return devices;
+}
+
 PartMan::~PartMan()
 {
     if (root) delete root;
@@ -251,12 +386,12 @@ void PartMan::scan(Device *drvstart)
         notifyChange(drive);
         // Hide the live boot media and its partitions by default.
         if (!brave && drive->flags.bootRoot) {
-            gui.treePartitions->setRowHidden(drive->row(), QModelIndex(), true);
+            if (tree) tree->setRowHidden(drive->row(), QModelIndex(), true);
         }
     }
 
     if (!drvstart) scanVirtualDevices(false);
-    gui.treePartitions->expandAll();
+    if (tree) tree->expandAll();
     resizeColumnsToFit();
     treeSelChange();
 }
@@ -288,7 +423,7 @@ void PartMan::scanVirtualDevices(bool rescan)
         virtdevs = new Device(Device::VIRTUAL_DEVICES, root);
         virtdevs->name = tr("Virtual Devices");
         virtdevs->flags.oldLayout = true;
-        gui.treePartitions->setFirstColumnSpanned(virtdevs->row(), QModelIndex(), true);
+        if (tree) tree->setFirstColumnSpanned(virtdevs->row(), QModelIndex(), true);
     }
     assert(virtdevs != nullptr);
     for (const QJsonValue &jsonDev : jsonBD) {
@@ -349,7 +484,7 @@ void PartMan::scanVirtualDevices(bool rescan)
             }
         }
     }
-    gui.treePartitions->expand(index(virtdevs));
+    if (tree) tree->expand(index(virtdevs));
 }
 
 void PartMan::scanSubvolumes(Device *part, const QString &scratch)
@@ -387,7 +522,7 @@ void PartMan::scanSubvolumes(Device *part, const QString &scratch)
 
 bool PartMan::loadConfig(MSettings &config) noexcept
 {
-    config.setSection(u"Storage"_s, gui.treePartitions);
+    config.setSection(u"Storage"_s, gui.widgetStack->widget(Wizard::PARTITIONS));
     for (Device *const drive : root->children) {
         // Check if the drive is to be cleared and formatted.
         size_t partCount = drive->children.size();
@@ -448,7 +583,7 @@ bool PartMan::loadConfig(MSettings &config) noexcept
                 config.endGroup(); // Subvolume#
             }
             config.endGroup(); // Partition#
-            gui.treePartitions->expand(index(part));
+            if (tree) tree->expand(index(part));
         }
         config.endGroup(); // (drive name)
     }
@@ -457,7 +592,7 @@ bool PartMan::loadConfig(MSettings &config) noexcept
 }
 void PartMan::saveConfig(MSettings &config) const noexcept
 {
-    config.setSection(u"Storage"_s, gui.treePartitions);
+    config.setSection(u"Storage"_s, gui.widgetStack->widget(Wizard::PARTITIONS));
     for (const Device *const drive : root->children) {
         // Check if the drive is to be cleared and formatted.
         const size_t partCount = drive->children.size();
@@ -509,13 +644,14 @@ void PartMan::saveConfig(MSettings &config) const noexcept
 
 void PartMan::resizeColumnsToFit() noexcept
 {
+    if (!tree) return;
     for (int ixi = TREE_COLUMNS - 1; ixi >= 0; --ixi) {
-        if (!gui.treePartitions->isColumnHidden(ixi)) {
-            gui.treePartitions->resizeColumnToContents(ixi);
+        if (!tree->isColumnHidden(ixi)) {
+            tree->resizeColumnToContents(ixi);
         } else {
-            gui.treePartitions->showColumn(ixi);
-            gui.treePartitions->resizeColumnToContents(ixi);
-            gui.treePartitions->hideColumn(ixi);
+            tree->showColumn(ixi);
+            tree->resizeColumnToContents(ixi);
+            tree->hideColumn(ixi);
         }
     }
 }
@@ -528,49 +664,42 @@ void PartMan::treeItemChange() noexcept
 
 void PartMan::treeSelChange() noexcept
 {
-    const QModelIndexList &indexes = gui.treePartitions->selectionModel()->selectedIndexes();
-    Device *seldev = (indexes.size() > 0) ? item(indexes.at(0)) : nullptr;
-    if (seldev && seldev->type != Device::SUBVOLUME) {
-        const bool isdrive = (seldev->type == Device::DRIVE);
-        bool isold = seldev->flags.oldLayout;
-        const bool islocked = seldev->isLocked();
-        if (isdrive && seldev->flags.curEmpty) isold = false;
-        gui.pushPartClear->setEnabled(isdrive && !islocked);
-        gui.pushPartRemove->setEnabled(!isold && !isdrive);
-        // Only allow adding partitions if there is enough space.
-        Device *drive = seldev->parent();
-        if (!drive) drive = seldev;
-        if (!islocked && isold && isdrive) gui.pushPartAdd->setEnabled(false);
-        else {
-            const size_t maxparts = (drive->format == "DOS"_L1) ? 4 : PARTMAN_MAX_PARTS;
-            gui.pushPartAdd->setEnabled(seldev->driveFreeSpace(true) >= 1*MB
-                && !isold && drive->children.size() < maxparts);
-        }
-    } else {
-        gui.pushPartClear->setEnabled(false);
-        gui.pushPartAdd->setEnabled(seldev != nullptr);
-        gui.pushPartRemove->setEnabled(seldev != nullptr && !seldev->flags.oldLayout);
-    }
+    if (!tree) return;
+    auto *device = selectedDevice();
+    clearButton->setEnabled(device && device->type == Device::DRIVE && !device->isLocked());
+    addButton->setEnabled(canAdd(device));
+    removeButton->setEnabled(device && device->type != Device::DRIVE && !device->flags.oldLayout);
+}
+
+bool PartMan::canAdd(const Device *device) const
+{
+    if (!device) return false;
+    if (device->type == Device::SUBVOLUME) return true;
+    const auto *drive = device->parent() ? device->parent() : device;
+    const bool emptyDrive = device->type == Device::DRIVE && device->flags.curEmpty;
+    const size_t limit = drive->format == "DOS"_L1 ? 4 : PARTMAN_MAX_PARTS;
+    return !device->isLocked() && (!device->flags.oldLayout || emptyDrive)
+        && device->driveFreeSpace(true) >= MB && drive->children.size() < limit;
 }
 
 void PartMan::treeMenu(const QPoint &)
 {
-    const QModelIndexList &ixlist = gui.treePartitions->selectionModel()->selectedIndexes();
+    const QModelIndexList &ixlist = tree->selectionModel()->selectedIndexes();
     if (ixlist.count() < 1) return;
     const QModelIndex &selIndex = ixlist.at(0);
     if (!selIndex.isValid()) return;
     Device *seldev = item(selIndex);
     if (seldev->type == Device::VIRTUAL_DEVICES) return;
-    QMenu menu(gui.treePartitions);
+    QMenu menu(tree);
     if (seldev->isVolume()) {
         QAction *actAdd = menu.addAction(tr("&Add partition"));
-        actAdd->setEnabled(gui.pushPartAdd->isEnabled());
+        actAdd->setEnabled(addButton->isEnabled());
         QAction *actRemove = menu.addAction(tr("&Remove partition"));
         QAction *actLock = nullptr;
         QAction *actUnlock = nullptr;
         QAction *actAddCrypttab = nullptr;
         QAction *actNewSubvolume = nullptr, *actScanSubvols = nullptr;
-        actRemove->setEnabled(gui.pushPartRemove->isEnabled());
+        actRemove->setEnabled(removeButton->isEnabled());
         menu.addSeparator();
         if (seldev->type == Device::VIRTUAL) {
             actRemove->setEnabled(false);
@@ -604,18 +733,18 @@ void PartMan::treeMenu(const QPoint &)
         else if (action == actNewSubvolume) {
             Device *subvol = new Device(Device::SUBVOLUME, seldev);
             subvol->autoFill();
-            gui.treePartitions->expand(selIndex);
+            if (tree) tree->expand(selIndex);
         } else if (action == actScanSubvols) {
             qApp->setOverrideCursor(Qt::WaitCursor);
             gui.boxMain->setEnabled(false);
             scanSubvolumes(seldev);
-            gui.treePartitions->expand(selIndex);
+            if (tree) tree->expand(selIndex);
             gui.boxMain->setEnabled(true);
             qApp->restoreOverrideCursor();
         }
     } else if (seldev->type == Device::DRIVE) {
         QAction *actAdd = menu.addAction(tr("&Add partition"));
-        actAdd->setEnabled(gui.pushPartAdd->isEnabled());
+        actAdd->setEnabled(addButton->isEnabled());
         menu.addSeparator();
         QAction *actClear = menu.addAction(tr("New &layout"));
         QAction *actReset = menu.addAction(tr("&Reset layout"));
@@ -667,9 +796,9 @@ void PartMan::showAdvancedFields(bool show) noexcept
     for (int ixi = 0; ixi < TREE_COLUMNS; ++ixi) {
         if (colprops[ixi].advanced) {
             if (show) {
-                gui.treePartitions->showColumn(ixi);
+                tree->showColumn(ixi);
             } else {
-                gui.treePartitions->hideColumn(ixi);
+                tree->hideColumn(ixi);
             }
         }
     }
@@ -678,18 +807,26 @@ void PartMan::showAdvancedFields(bool show) noexcept
 // Partition manager list buttons
 void PartMan::partClearClick(bool)
 {
-    const QModelIndexList &indexes = gui.treePartitions->selectionModel()->selectedIndexes();
-    Device *seldev = (indexes.size() > 0) ? item(indexes.at(0)) : nullptr;
-    if (!seldev || seldev->type != Device::DRIVE) return;
-    seldev->clear();
+    clearDrive(selectedDevice());
+}
+
+void PartMan::clearDrive(Device *device)
+{
+    if (!device || device->type != Device::DRIVE || device->isLocked()) return;
+    device->clear();
     treeSelChange();
 }
 
 void PartMan::partAddClick(bool) noexcept
 {
-    const QModelIndexList &indexes = gui.treePartitions->selectionModel()->selectedIndexes();
-    Device *selitem = (indexes.size() > 0) ? item(indexes.at(0)) : nullptr;
-    if (!selitem) return;
+    if (auto *created = addDevice(selectedDevice())) {
+        tree->selectionModel()->select(index(created), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    }
+}
+
+PartMan::Device *PartMan::addDevice(Device *selitem)
+{
+    if (!canAdd(selitem)) return nullptr;
     Device *volume = selitem->parent();
     if (!volume) volume = selitem;
 
@@ -704,13 +841,12 @@ void PartMan::partAddClick(bool) noexcept
     } else {
         newitem->autoFill();
     }
-    gui.treePartitions->selectionModel()->select(index(newitem),
-        QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    return newitem;
 }
 
 void PartMan::partRemoveClick(bool) noexcept
 {
-    const QModelIndexList &indexes = gui.treePartitions->selectionModel()->selectedIndexes();
+    const QModelIndexList &indexes = tree->selectionModel()->selectedIndexes();
     Device *seldev = (indexes.size() > 0) ? item(indexes.at(0)) : nullptr;
     removeDevice(seldev);
 }
@@ -731,11 +867,11 @@ bool PartMan::removeDevice(Device *device) noexcept
     return true;
 }
 
-bool PartMan::newSubvolume(Device *device) noexcept
+PartMan::Device *PartMan::newSubvolume(Device *device) noexcept
 {
-    if (!device) return false;
-    if (!device->isVolume()) return false;
-    if (device->finalFormat() != "btrfs"_L1) return false;
+    if (!device) return nullptr;
+    if (!device->isVolume()) return nullptr;
+    if (device->finalFormat() != "btrfs"_L1) return nullptr;
     changeBegin(device);
     device->usefor = "FORMAT"_L1;
     device->format = "btrfs"_L1;
@@ -743,11 +879,11 @@ bool PartMan::newSubvolume(Device *device) noexcept
     Device *subvol = new Device(Device::SUBVOLUME, device);
     subvol->autoFill();
     const QModelIndex idx = index(subvol);
-    if (idx.isValid()) {
-        gui.treePartitions->selectionModel()->select(idx,
+    if (tree && idx.isValid()) {
+        tree->selectionModel()->select(idx,
             QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     }
-    return true;
+    return subvol;
 }
 
 bool PartMan::scanSubvolumesFor(Device *device) noexcept
@@ -766,7 +902,8 @@ bool PartMan::scanSubvolumesFor(Device *device) noexcept
 
 PartMan::Device *PartMan::selectedDevice() const noexcept
 {
-    const QModelIndexList &indexes = gui.treePartitions->selectionModel()->selectedIndexes();
+    if (!tree) return nullptr;
+    const QModelIndexList &indexes = tree->selectionModel()->selectedIndexes();
     if (indexes.size() < 1) return nullptr;
     return item(indexes.at(0));
 }
@@ -1229,23 +1366,12 @@ bool PartMan::checkTargetDrivesOK() const
                 " but the tests indicate it will have a higher than average failure rate in the near future.");
     }
     if (!msg.isEmpty()) {
-        QMessageBox msgbox(gui.boxMain);
-        msgbox.setStandardButtons(QMessageBox::Yes|QMessageBox::No);
-        msgbox.setDefaultButton(QMessageBox::Yes);
-        msg += tr("If unsure, please exit the Installer and run GSmartControl for more information.") + "\n\n"_L1;
-        if (!smartFail.isEmpty()) {
-            msgbox.setIcon(QMessageBox::Critical);
-            msgbox.setEscapeButton(QMessageBox::Yes);
-            msg += tr("Do you want to abort the installation?");
-            msgbox.setText(msg);
-            if (msgbox.exec() == QMessageBox::Yes) return false;
-        } else {
-            msgbox.setIcon(QMessageBox::Warning);
-            msgbox.setEscapeButton(QMessageBox::No);
-            msg += tr("Do you want to continue?");
-            msgbox.setText(msg);
-            if (msgbox.exec() != QMessageBox::Yes) return false;
-        }
+        msg += tr("If unsure, please exit the Installer and run GSmartControl for more information.")
+            + "\n\n"_L1 + tr("Do you want to continue?");
+        const auto answer = smartFail.isEmpty()
+            ? ui::QMessageBox::warning(gui.boxMain, tr("Warning"), msg, ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::Yes)
+            : ui::QMessageBox::critical(gui.boxMain, tr("Error"), msg, ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No);
+        return answer == ui::QMessageBox::Yes;
     }
     return true;
 }
@@ -1901,21 +2027,41 @@ QVariant PartMan::data(const QModelIndex &index, int role) const noexcept
 }
 bool PartMan::setData(const QModelIndex &index, const QVariant &value, int role) noexcept
 {
-    if (role == Qt::CheckStateRole) {
-        Device *device = static_cast<Device *>(index.internalPointer());
-        changeBegin(device);
-        switch (index.column())
-        {
-        case COL_FLAG_ACTIVE: device->setActive(value == Qt::Checked); break;
-        case COL_FLAG_ESP: device->flags.sysEFI = (value == Qt::Checked); break;
-        case COL_ENCRYPT: device->encrypt = (value == Qt::Checked); break;
-        case COL_CHECK: device->chkbadblk = (value == Qt::Checked); break;
-        case COL_DUMP: device->dump = (value == Qt::Checked); break;
+    if (!index.isValid()) return false;
+    auto *device = item(index);
+    if (role == Qt::EditRole && (flags(index) & Qt::ItemIsEditable)) {
+        if (!changeBegin(device)) return false;
+        switch (index.column()) {
+        case COL_SIZE: {
+            const long long free = qMax(0LL, device->driveFreeSpace());
+            const long long mb = value.toLongLong();
+            device->size = mb <= 0 || mb > free / MB ? free : mb * MB;
+            for (auto *subvolume : device->children) subvolume->size = device->size;
+            break;
         }
-        if (!changeEnd(true, true)) {
-            emit dataChanged(index, index);
+        case COL_USEFOR:
+            device->usefor = value.toString().trimmed();
+            if (!device->usefor.startsWith('/')) device->usefor = device->usefor.toUpper();
+            break;
+        case COL_FORMAT: device->format = value.toString(); break;
+        case COL_LABEL: device->label = value.toString().trimmed(); break;
+        case COL_OPTIONS: device->options = value.toString().trimmed(); break;
+        case COL_PASS: device->pass = value.toInt(); break;
         }
+    } else if (role == Qt::CheckStateRole && (flags(index) & Qt::ItemIsUserCheckable)) {
+        if (!changeBegin(device)) return false;
+        const bool checked = value == Qt::Checked;
+        switch (index.column()) {
+        case COL_FLAG_ACTIVE: device->setActive(checked); break;
+        case COL_FLAG_ESP: device->flags.sysEFI = checked; break;
+        case COL_ENCRYPT: device->encrypt = checked; break;
+        case COL_CHECK: device->chkbadblk = checked; break;
+        case COL_DUMP: device->dump = checked; break;
+        }
+    } else {
+        return false;
     }
+    if (!changeEnd(true, true)) emit dataChanged(index, index);
     return true;
 }
 Qt::ItemFlags PartMan::flags(const QModelIndex &index) const noexcept
@@ -1980,6 +2126,7 @@ Qt::ItemFlags PartMan::flags(const QModelIndex &index) const noexcept
 QVariant PartMan::headerData(int section, [[maybe_unused]] Qt::Orientation orientation, int role) const noexcept
 {
     assert(orientation == Qt::Horizontal);
+    if (section < 0 || section >= TREE_COLUMNS) return {};
     if (role == Qt::DisplayRole) {
         static constexpr const char *text[TREE_COLUMNS] = {
             QT_TR_NOOP("Device"),   // COL_DEVICE
@@ -2563,11 +2710,6 @@ QString PartMan::Device::friendlyName(bool mappedFormat) const noexcept
     if (!model.isEmpty()) strout += (flabel.isEmpty() ? " - "_L1 : "; "_L1) + model;
     return name + " ("_L1 + strout + ")"_L1;
 }
-void PartMan::Device::addToCombo(QComboBox *combo, bool warnNasty) const noexcept
-{
-    combo->addItem(QIcon(selectionIcon(warnNasty)), friendlyName(), name);
-}
-
 QString PartMan::Device::selectionIcon(bool warnNasty) const
 {
     if (!flags.oldLayout || !usefor.isEmpty()) return u":/appointment-soon"_s;
@@ -2782,39 +2924,17 @@ void PartMan::ItemDelegate::setEditorData(QWidget *editor, const QModelIndex &in
 }
 void PartMan::ItemDelegate::setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const
 {
-    PartMan::Device *device = static_cast<PartMan::Device*>(index.internalPointer());
-    PartMan *partman = qobject_cast<PartMan *>(model);
-    partman->changeBegin(device);
-    switch (index.column())
-    {
-    case PartMan::COL_SIZE:
-        device->size = qobject_cast<QSpinBox *>(editor)->value();
-        device->size *= 1048576; // Separate step to prevent int overflow.
-        if (device->size == 0) device->size = device->driveFreeSpace();
-        // Set subvolume sizes to keep allowed uses accurate.
-        for (PartMan::Device *subvol : device->children) {
-            subvol->size = device->size;
-        }
-        break;
-    case PartMan::COL_USEFOR:
-        device->usefor = qobject_cast<QComboBox *>(editor)->currentText().trimmed();
-        // Convert user-friendly entries to real mounts.
-        if (!device->usefor.startsWith('/')) device->usefor = device->usefor.toUpper();
-        break;
-    case PartMan::COL_LABEL:
-        device->label = qobject_cast<QLineEdit *>(editor)->text().trimmed();
-        break;
-    case PartMan::COL_FORMAT:
-        device->format = qobject_cast<QComboBox *>(editor)->currentData().toString();
-        break;
-    case PartMan::COL_PASS:
-        device->pass = qobject_cast<QSpinBox *>(editor)->value();
-        break;
-    case PartMan::COL_OPTIONS:
-        device->options = qobject_cast<QLineEdit *>(editor)->text().trimmed();
-        break;
+    QVariant value;
+    switch (index.column()) {
+    case COL_PASS:
+    case COL_SIZE: value = qobject_cast<QSpinBox *>(editor)->value(); break;
+    case COL_USEFOR: value = qobject_cast<QComboBox *>(editor)->currentText(); break;
+    case COL_FORMAT: value = qobject_cast<QComboBox *>(editor)->currentData(); break;
+    case COL_LABEL:
+    case COL_OPTIONS: value = qobject_cast<QLineEdit *>(editor)->text(); break;
+    default: return;
     }
-    partman->changeEnd(true, true);
+    model->setData(index, value, Qt::EditRole);
 }
 
 void PartMan::ItemDelegate::partOptionsMenu() noexcept

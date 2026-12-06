@@ -18,6 +18,7 @@
  ****************************************************************************/
 #include <set>
 #include <mntent.h>
+#include <QFormLayout>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -51,6 +52,7 @@ Replacer::Replacer(class MProcess &mproc, class PartMan *pman, Ui::MeInstall &ui
     appConf.setSection();
     installation.dropdown = true;
     installation.requiredMessage = tr("No existing installation selected.");
+    page.terminalHint = tr("TAB: switch fields | R: rescan | Ctrl-N: continue");
     scanAction.shortcut = 'r';
     scanAction.activate = [this] { scan(true, true); };
     page.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Replace existing installation") + "</b><br/>"_L1
@@ -68,6 +70,13 @@ Replacer::~Replacer() {
 
 void Replacer::scan(bool full, bool allowUnlock) noexcept
 {
+    if (inScan) return;
+    inScan = true;
+    const auto normalLabel = scanAction.label;
+    scanAction.setEnabled(false);
+    if (full) scanAction.setLabel(tr("Scanning for existing installations…"));
+    emit scanningChanged(true);
+    canReplace = false;
     installation.setOptions({}, {});
     long long minSpace = partman->volSpecTotal(u"/"_s, false).minimum;
     clean();
@@ -81,7 +90,7 @@ void Replacer::scan(bool full, bool allowUnlock) noexcept
             && (!device->flags.bootRoot || installFromRootDevice)
             && (device->curFormat == "crypto_LUKS"_L1 && device->mapCount == 0)) {
             if (!full || !allowUnlock) {
-                gui.radioReplace->setEnabled(true);
+                canReplace = true;
                 break; // Not a full scan, so only need to check if there is any possible replacement.
             }
 
@@ -100,7 +109,7 @@ void Replacer::scan(bool full, bool allowUnlock) noexcept
         if (device->type == PartMan::Device::PARTITION && device->size >= minSpace
             && (!device->flags.bootRoot || installFromRootDevice)) {
             if (!full) {
-                gui.radioReplace->setEnabled(true);
+                canReplace = true;
                 break; // Not a full scan, so only need to check if there is any possible replacement.
             }
 
@@ -141,7 +150,9 @@ void Replacer::scan(bool full, bool allowUnlock) noexcept
 
     QList<ui::FormChoice> choices;
     for (const auto &base : bases) {
-        choices.append({QString::number(choices.size()), base.deviceLabel + " — "_L1 + base.release});
+        QString label = base.deviceLabel + " — "_L1 + base.release;
+        if (base.encrypted) label += " ("_L1 + tr("Encrypted") + ')';
+        choices.append({QString::number(choices.size()), label, base.driveHint, base.encrypted ? u"lock"_s : QString()});
     }
     installation.setOptions(std::move(choices), {});
 
@@ -156,7 +167,12 @@ void Replacer::scan(bool full, bool allowUnlock) noexcept
             tr("Could not open any of the locked encrypted containers.\n"
                "Possible incorrect password. Press the 'Scan' button to try again with a different password."));
     }
+    inScan = false;
+    scanAction.setLabel(normalLabel);
+    scanAction.setEnabled(true);
+    emit scanningChanged(false);
 }
+
 bool Replacer::saveInstallInfo(const QString &scratchpath, PartMan::Device *device) noexcept
 {
     auto &base = bases.emplace_back(scratchpath);
@@ -165,6 +181,8 @@ bool Replacer::saveInstallInfo(const QString &scratchpath, PartMan::Device *devi
         return false;
     }
     base.deviceLabel = device->friendlyName(true);
+    base.encrypted = device->curFormat == "crypto_LUKS"_L1 && device->mapCount > 0;
+    if (device->parent()) base.driveHint = tr("Volume %1 on drive %2").arg(device->name, device->parent()->friendlyName());
     return true;
 }
 

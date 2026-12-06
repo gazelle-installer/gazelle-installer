@@ -25,16 +25,7 @@
 #include "ui/formpage.h"
 #include "wizardsteps.h"
 
-// Forward declare UI wrapper classes for TUI support
-namespace ui { class QCheckBox; }
-namespace ui { class QLabel; }
-namespace ui { class QRadioButton; }
-namespace ui { class QLineEdit; }
-namespace ui { class QComboBox; }
-namespace ui { class QSlider; class QtForm; class TuiForm; }
-namespace qtui { class TButtonGroup; }
-namespace qtui { class TPushButton; }
-namespace qtui { class TLineEdit; }
+namespace ui { class QtForm; class TuiForm; }
 
 class MInstall : public QDialog {
     Q_OBJECT
@@ -73,15 +64,12 @@ public:
     bool canGoNext() const noexcept;  // Check if forward navigation is allowed
 
 private:
-    void gotoAfterPartitionsTui() noexcept;
     Ui::MeInstall gui;
     MProcess proc;
     Core core;
     class MIni &appConf;
     const class QCommandLineParser &appArgs;
     int currentPageIndex = 0;  // Track current page for TUI rendering
-    int tui_focusInstallation = 0;
-    int tui_focusInstallationField = 0;
     enum Phase {
         PH_STARTUP = -1, // Must be less than Ready. -1 for log cosmetics.
         PH_READY, // Must be less than all install phases. 0 for log cosmetics.
@@ -121,31 +109,14 @@ private:
     class BootMan *bootman = nullptr;
     class SwapMan *swapman = nullptr;
 
-    
-    
-
-    // TUI wrapper widgets for pageInstallation
-    class ui::QRadioButton *tui_radioEntireDrive = nullptr;
-    class ui::QRadioButton *tui_radioCustomPart = nullptr;
-    class ui::QRadioButton *tui_radioReplace = nullptr;
-    class ui::QLabel *tui_labelInstallType = nullptr;
-    qtui::TButtonGroup *tui_installButtonGroup = nullptr;
-    class ui::QCheckBox *tui_checkDualDrive = nullptr;
-    class ui::QLabel *tui_labelDriveSystem = nullptr;
-    class ui::QComboBox *tui_comboDriveSystem = nullptr;
-    class ui::QLabel *tui_labelDriveHome = nullptr;
-    class ui::QComboBox *tui_comboDriveHome = nullptr;
-    class ui::QSlider *tui_sliderPart = nullptr;
-    class ui::QCheckBox *tui_checkEncryptAuto = nullptr;
-
-    // TUI wrapper widgets for pageConfirm
-
-
     struct RegisteredForm {
         const ui::FormPage *page;
         std::function<ui::FormError()> validate{};
         std::function<void()> onEnter{};
         std::function<int(int)> onLeave{};
+        std::function<void()> onShown{};
+        std::function<QWidget *(QWidget *)> createQt{};
+        std::function<ui::TuiForm *()> createTui{};
         ui::QtForm *gui = nullptr;
         ui::TuiForm *tui = nullptr;
     };
@@ -163,53 +134,10 @@ private:
     void registerPages();
     ui::TuiForm *terminalForm(int step) const;
 
-    // TUI wrapper widgets for pageReplace
     bool tui_exitRequested = false;
     bool configurationLoaded = false;
     int tui_spinnerTick = 0;
-    int tui_installStartTicks = 0;
     int tui_deferredPage = -1;
-
-    // TUI wrapper widgets for pagePartitions
-    class ui::QLabel *tui_labelPartitionsInfo = nullptr;
-    enum PartitionColumn {
-        PART_COL_SIZE = 0,
-        PART_COL_USEFOR = 1,
-        PART_COL_LABEL = 2,
-        PART_COL_FORMAT = 3
-    };
-    enum PartitionSizeUnit {
-        SIZE_UNIT_MB = 0,
-        SIZE_UNIT_GB = 1
-    };
-    int tui_partitionRow = 0;        // Currently selected row in partition list
-    int tui_partitionCol = 0;        // Currently selected column (for editing)
-    int tui_partitionScroll = 0;     // Scroll offset for the partition list
-    bool tui_partitionEditing = false; // True when editing a cell
-    int tui_partitionEditIndex = 0;  // Index in dropdown when editing
-    bool tui_partitionEditIsLabel = false;
-    bool tui_partitionEditIsSize = false;
-    PartitionSizeUnit tui_partitionSizeUnit = SIZE_UNIT_MB;
-    QString tui_partitionSizeOriginal;
-    QString tui_partitionLabelOriginal;
-    qtui::TLineEdit *tui_partitionLabelEdit = nullptr;
-    qtui::TLineEdit *tui_partitionSizeEdit = nullptr;
-    bool tui_partitionPopupVisible = false;
-    int tui_partitionPopupRow = 0;
-    int tui_partitionPopupCol = 0;
-    int tui_partitionPopupHeight = 0;
-    int tui_partitionPopupScroll = 0;
-    qtui::TPushButton *tui_buttonPartitionsApply = nullptr;
-    int tui_focusPartitions = 0;     // 0 = table, 1 = apply button
-    bool tui_partitionUnlocking = false;
-    bool tui_unlockFocusPass = true;
-    bool tui_unlockAddCrypttab = true;
-    PartMan::Device *tui_unlockDevice = nullptr;
-    QString tui_unlockError;
-    qtui::TLineEdit *tui_unlockPassEdit = nullptr;
-
-
-
 
     QPixmap helpBackdrop;
     // Splash screen
@@ -240,9 +168,4 @@ private:
     bool eventFilter(QObject *watched, QEvent *event) noexcept;
 
     // TUI functions
-    void setupPageInstallationTUI() noexcept;
-    void setupPagePartitionsTUI() noexcept;
-    void syncInstallationTuiFromGui() noexcept;
-    void renderPageInstallation() noexcept;
-    void renderPagePartitions() noexcept;
 };

@@ -19,7 +19,6 @@
 #include <cstdio>
 #include <clocale>
 #include <unistd.h>
-#include <atomic>
 #include <thread>
 #include <chrono>
 
@@ -240,8 +239,7 @@ int main(int argc, char *argv[])
     // main routine
     qInfo() << "Installer version:" << VERSION;
 
-    // For TUI mode, initialize ncurses first and show loading spinner
-    std::atomic<bool> startupComplete{false};
+    // The main thread owns the terminal, including the shared startup page.
     if (ui::Context::isTUI()) {
         // Set locale for proper UTF-8 support in ncurses
         std::setlocale(LC_ALL, "");
@@ -256,25 +254,7 @@ int main(int argc, char *argv[])
         define_key("\033[1;3C", MInstall::TUI_KEY_ALT_RIGHT);
         curs_set(0);
 
-        // Show loading message with spinner
-        const char* spinChars = "|/-\\";
-        int spinIdx = 0;
-        auto spinnerThread = std::thread([&]() {
-            while (!startupComplete.load()) {
-                clear();
-                mvprintw(0, 0, "%s (TUI Mode)", a.applicationDisplayName().toUtf8().constData());
-                mvprintw(1, 0, "============================");
-                mvprintw(10, 30, "Loading... %c", spinChars[spinIdx % 4]);
-                mvprintw(12, 25, "Scanning disk drives...");
-                refresh();
-                spinIdx++;
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-        });
-
         MInstall minstall(appConf, parser, cfgfile);
-        startupComplete.store(true);
-        spinnerThread.join();
 
         // TUI event loop
         mousemask(ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION, nullptr);

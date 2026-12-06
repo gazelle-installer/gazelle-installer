@@ -9,6 +9,7 @@
 #include <QRadioButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QSlider>
 #include <QTreeWidget>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -83,6 +84,7 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
         if (field->activate) {
             auto *button = new ::QPushButton(field->label, group);
             button->setObjectName(field->key);
+            connect(field, &FormField::labelChanged, button, &QPushButton::setText);
             connect(button, &::QPushButton::clicked, field, field->activate);
             rows->addRow(field->group, button);
             editor = button;
@@ -109,6 +111,21 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
             connect(field, &FormField::rangeChanged, spin, sync);
             connect(field, &FormField::valueChanged, spin, sync);
             connect(spin, &QSpinBox::valueChanged, field, &FormField::setValue);
+            if (field->slider) {
+                auto *slider = new ::QSlider(Qt::Horizontal, group);
+                auto syncSlider = [slider, field] {
+                    const QSignalBlocker block(slider);
+                    slider->setRange(field->minimum, field->maximum);
+                    slider->setValue(field->value().toInt());
+                };
+                syncSlider();
+                connect(field, &FormField::rangeChanged, slider, syncSlider);
+                connect(field, &FormField::valueChanged, slider, syncSlider);
+                connect(slider, &::QSlider::valueChanged, field, &FormField::setValue);
+                slider->setEnabled(field->enabled);
+                connect(field, &FormField::enabledChanged, slider, &QWidget::setEnabled);
+                rows->addRow(slider);
+            }
             rows->addRow(field->label, spin);
             editor = spin;
         } else if (field->isCheckBox()) {
@@ -137,8 +154,11 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
         }
         editor->setEnabled(field->enabled);
         editor->setToolTip(field->description);
+        connect(field, &FormField::descriptionChanged, editor, &QWidget::setToolTip);
         if (auto *label = qobject_cast<::QLabel *>(rows->labelForField(editor))) {
             if (!field->activate) connect(field, &FormField::labelChanged, label, &::QLabel::setText);
+            label->setToolTip(field->description);
+            connect(field, &FormField::descriptionChanged, label, &QWidget::setToolTip);
             label->setEnabled(field->enabled);
             connect(field, &FormField::enabledChanged, label, &QWidget::setEnabled);
         }

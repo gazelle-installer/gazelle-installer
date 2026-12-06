@@ -31,17 +31,23 @@ class AutoPart : public QObject
     class Core &core;
     class Ui::MeInstall &gui;
     class PartMan *partman;
-    QString strRoot, strHome, strNone;
+    ui::FormField mode, dual, system, home, encrypt, rootPercent, homePercent;
+    ui::FormPage page;
+    bool scanning = false;
+    bool canDual = false;
+    bool canEncrypt = false;
+    int previousPercent = 100;
+    void updateEnabled();
+    void updateDrive();
+    void setPercent(int value);
     long long available = 0;
     long long minRoot = 0, recRoot = 0, hiberRoot = 0, sizeRoot = 0;
-    long long minHome = 0, recHome = 0, sizeHome = 0;
+    long long minHome = 0, recHome = 0;
     long long addSnapshot = 0;
     bool installFromRootDevice = false;
     bool checkSwapFileBox = true;
-    bool snapToRec = false;
     // Layout Builder
     class QCheckBox *checkSnapshot = nullptr;
-    bool inBuilder = false;
 signals:
     void swapRequested(bool enabled, bool hibernate);
 public:
@@ -49,9 +55,13 @@ public:
         Ui::MeInstall &ui, MIni &appConf, QObject *parent = nullptr) noexcept;
     void manageConfig(class MSettings &config) noexcept;
     void scan() noexcept;
-    void refresh() noexcept;
+    const ui::FormPage &installationPage() const { return page; }
+    void selectDefaultMode(bool replacementAvailable);
+    bool entireDrive() const { return mode.value().toString() == QStringLiteral("Drives"); }
+    bool replacing() const { return mode.value().toString() == QStringLiteral("Replace"); }
+    bool encrypted() const { return encrypt.value().toBool(); }
 
-    void setupDualDriveCheckbox(bool enabled) const noexcept;
+
 
     bool validate(bool automatic, const QString &project) const noexcept;
 
@@ -59,7 +69,7 @@ public:
     enum Part { Root, Home };
     void setPartSize(Part part, long long nbytes) noexcept;
     long long partSize(Part part = Root) const noexcept;
-    class PartMan::Device *selectedDrive(const class QComboBox *combo) const noexcept;
+    class PartMan::Device *selectedDrive(const ui::FormField &field) const noexcept;
     // Layout Builder
     void builderGUI(class PartMan::Device *drive) noexcept;
     bool buildLayout() noexcept;
@@ -68,16 +78,7 @@ public:
     // Helpers
     static QString sizeString(long long size) noexcept;
 
-private:
-    bool canChangeDualDrive = false;
-    bool eventFilter(QObject *watched, QEvent *event) noexcept;
-    // Slots
-    void checkDualDrive_toggled(bool checked) noexcept;
-    void comboDriveSystem_currentIndexChanged() noexcept;
-    void checkEncryptAuto_toggled(bool checked) noexcept;
-    void sliderPart_sliderPressed() noexcept;
-    void sliderPart_actionTriggered(int action) noexcept;
-    void sliderPart_valueChanged(int value) noexcept;
+
 };
 
 // Calculate a percentage without compromising the range of long long.
@@ -99,6 +100,8 @@ static inline long long portion(long long range, int percent, long round = -1) n
 }
 static inline int percent(long long portion, long long range, bool roundUp = false) noexcept
 {
+    if (range <= 0 || portion <= 0) return 0;
+    if (portion >= range) return 100;
     if (roundUp) portion = range - portion;
     const int percent = portion / (double)(range / 100.0L);
     return roundUp ? 100-percent : percent;

@@ -45,21 +45,12 @@
 #include <QDialog>
 #include "ui/qmessagebox.h"
 #include <QDebug>
-#include <QTreeWidgetItem>
-#include <QRegularExpression>
 
 #include "msettings.h"
 #include "ui/context.h"
 #include "ui/qtform.h"
 #include "ui/tuiform.h"
-#include "ui/qcheckbox.h"
-#include "ui/qlabel.h"
-#include "ui/qradiobutton.h"
-#include "ui/qlineedit.h"
-#include "ui/qcombobox.h"
-#include "ui/qslider.h"
-#include "qtui/tpushbutton.h"
-#include "qtui/tlineedit.h"
+#include "ui/tuipartitions.h"
 #include "checkmd5.h"
 #include "partman.h"
 #include "autopart.h"
@@ -149,12 +140,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     setupInstallerPages();
     forms.insert(Step::SPLASH, {.page = &splashPage});
     installForm(Step::SPLASH, forms[Step::SPLASH]);
-    // Setup TUI widgets if in TUI mode
-    if (ui::Context::isTUI()) {
-        setupPageInstallationTUI();
-        setupPagePartitionsTUI();
-    }
-
     gotoPage(Step::SPLASH);
 
     // ensure the help widgets are displayed correctly when started
@@ -202,52 +187,11 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     }
 }
 
-void MInstall::gotoAfterPartitionsTui() noexcept
-{
-    if (!partman) {
-        return;
-    }
-    if (!partman->validate(false)) {
-        return;
-    }
-    if (!pretend && base && !base->saveHomeBasic()) {
-        ui::QMessageBox::critical(nullptr,
-            tr("Error"),
-            tr("The data in /home cannot be preserved because"
-                " the required information could not be obtained."));
-        return;
-    }
-    for (PartMan::Iterator it(*partman); *it; it.next()) {
-        PartMan::Device *device = *it;
-        if (device && device->type == PartMan::Device::PARTITION
-            && device->encrypt && device->canEncrypt()) {
-            gotoPage(Step::ENCRYPTION);
-            return;
-        }
-    }
-    gotoPage(Step::CONFIRM);
-}
-
 bool MInstall::tuiWantsEsc() const noexcept
 {
     if (!ui::Context::isTUI()) {
         return false;
     }
-    if (tui_partitionEditing) {
-        return true;
-    }
-
-    auto popupVisible = [](ui::QComboBox *combo) -> bool {
-        if (!combo) return false;
-        auto *tuiCombo = dynamic_cast<qtui::TComboBox*>(combo->tuiWidget());
-        return tuiCombo && tuiCombo->isPopupVisible();
-    };
-
-    if (popupVisible(tui_comboDriveSystem)
-        || popupVisible(tui_comboDriveHome)) {
-        return true;
-    }
-
     // Treat focused text fields as ESC targets so the app doesn't quit.
     if (auto *form = terminalForm(currentPageIndex)) return form->editingText() || form->popupOpen();
     return false;
@@ -283,21 +227,10 @@ bool MInstall::canGoNext() const noexcept
         return false;
     }
 
+    if (currentPageIndex == Step::TIPS || currentPageIndex == Step::END) return false;
+    if (currentPageIndex == Step::CONFIRM && (!partman || !partman->plan.rowCount())) return false;
     const auto form = forms.constFind(currentPageIndex);
-    if (form != forms.cend() && currentPageIndex != Step::TIPS && currentPageIndex != Step::END) return !form->tui->inputError().field && !form->page->inputError().field;
-
-    switch (currentPageIndex) {
-    case Step::TIPS:
-        // Can't proceed during installation
-        return false;
-
-    case Step::END:
-        // Can't proceed past the end
-        return false;
-
-    default:
-        return true;
-    }
+    return form != forms.cend() && !form->tui->inputError().field && !form->page->inputError().field;
 }
 
 void MInstall::runShutdown(const QString &action) noexcept
@@ -512,11 +445,40 @@ void MInstall::registerPages()
     forms.insert(QMap<int, RegisteredForm>{
         {Step::SWAP, {
             .page = swapman ? &swapman->swapPage() : &unused,
-            .onLeave = [this](int next) -> int { return next > Step::SWAP && oem ? Step::TIPS : next; }
+            .onLeave = [this](int next) -> int { return next > Step::SWAP ? (oem ? Step::TIPS : Step::NETWORK) : next; }
+        }},
+        {Step::INSTALLATION, {
+            .page = autopart ? &autopart->installationPage() : &unused,
+            .onLeave = [this](int next) -> int {
+                if (next < Step::INSTALLATION) return next;
+                if (autopart->replacing()) return Step::REPLACE;
+                if (!autopart->entireDrive()) return Step::PARTITIONS;
+                if (!autopart->validate(automatic, PROJECTNAME)) return Step::INSTALLATION;
+                return autopart->encrypted() ? Step::ENCRYPTION : Step::CONFIRM;
+            }
+        }},
+        {Step::PARTITIONS, {
+            .page = partman ? &partman->partitionPage() : &unused,
+            .onLeave = [this](int next) -> int {
+                if (next < Step::PARTITIONS) return Step::INSTALLATION;
+                if (!partman->validate(automatic) || !preserveHome()) {
+                    if (ui::Context::isGUI()) nextFocus = gui.widgetStack->widget(Step::PARTITIONS)->focusProxy();
+                    return Step::PARTITIONS;
+                }
+                for (PartMan::Iterator it(*partman); *it; it.next()) {
+                    if ((*it)->willEncrypt()) return Step::ENCRYPTION;
+                }
+                return Step::CONFIRM;
+            },
+            .createQt = [this](QWidget *parent) { return partman->createPartitionEditor(parent); },
+            .createTui = [this] {
+                auto *editor = new ui::TuiPartitions(*partman, *crypto, this);
+                connect(editor, &ui::TuiPartitions::apply, this, [this] { gotoPage(Step::PARTITIONS + 1); });
+                return editor;
+            }
         }},
         {Step::REPLACE, {
             .page = replacer ? &replacer->replacePage() : &unused,
-            .onEnter = [this] { if (replacer) replacer->enterPage(); },
             .onLeave = [this](int next) -> int {
                 if (next < Step::REPLACE) {
                     replacer->clean();
@@ -524,25 +486,27 @@ void MInstall::registerPages()
                 }
                 if (!replacer->preparePartMan() || !preserveHome()) return Step::REPLACE;
                 return Step::CONFIRM;
-            }
+            },
+            .onShown = [this] { if (replacer) replacer->enterPage(); }
         }},
         {Step::CONFIRM, {
             .page = partman ? &partman->confirmationPage() : &unused,
             .onLeave = [this](int next) -> int {
                 if (next < Step::CONFIRM) {
-                    if (gui.radioEntireDrive->isChecked()) return Step::INSTALLATION;
-                    return gui.radioReplace->isChecked() ? Step::REPLACE : Step::PARTITIONS;
+                    if (autopart->entireDrive()) return Step::INSTALLATION;
+                    return autopart->replacing() ? Step::REPLACE : Step::PARTITIONS;
                 }
-                if (partman->plan.rowCount() == 0) return Step::CONFIRM;
-                if (gui.radioEntireDrive->isChecked() && !autopart->buildLayout()) {
+                if (!partman || partman->plan.rowCount() == 0) return Step::CONFIRM;
+                if (autopart->entireDrive() && !autopart->buildLayout()) {
                     ui::QMessageBox::critical(this, tr("Error"), tr("Cannot find selected drive."));
                     return Step::CONFIRM;
                 }
-                if (gui.radioCustomPart->isChecked()) advanced = true;
+                if (!autopart->entireDrive() && !autopart->replacing()) advanced = true;
                 bootman->buildBootLists();
                 swapman->setupDefaults();
                 loadConfig(2);
-                return advanced || ui::Context::isTUI() || bootman->bootPage().inputError().field ? Step::BOOT : Step::SWAP;
+                if (bootman->bootPage().inputError().field || MSettings::isBadWidget(gui.widgetStack->widget(Step::BOOT))) advanced = true;
+                return advanced || ui::Context::isTUI() ? Step::BOOT : Step::SWAP;
             }
         }},
         {Step::BOOT, {.page = bootman ? &bootman->bootPage() : &unused}},
@@ -561,7 +525,7 @@ void MInstall::registerPages()
         {Step::ENCRYPTION, {
             .page = &crypto->encryptionPage(),
             .onLeave = [this](int next) -> int {
-                if (next < Step::ENCRYPTION) return gui.radioEntireDrive->isChecked() ? Step::INSTALLATION : Step::PARTITIONS;
+                if (next < Step::ENCRYPTION) return autopart && autopart->entireDrive() ? Step::INSTALLATION : Step::PARTITIONS;
                 return next;
             }
         }},
@@ -617,8 +581,10 @@ void MInstall::installForm(int step, RegisteredForm &form)
 {
     QWidget *widget;
     if (ui::Context::isTUI()) {
-        form.tui = new ui::TuiForm(*form.page, this);
+        form.tui = form.createTui && !modeOOBE ? form.createTui() : new ui::TuiForm(*form.page, this);
         widget = new QWidget(gui.widgetStack);
+    } else if (form.createQt && !modeOOBE) {
+        widget = form.createQt(gui.widgetStack);
     } else {
         form.gui = new ui::QtForm(*form.page, gui.widgetStack);
         widget = form.gui;
@@ -707,10 +673,19 @@ void MInstall::startup()
         connect(autopart, &AutoPart::swapRequested, swapman, &SwapMan::selectSwapFile);
         partman->autopart = autopart;
         replacer = new Replacer(proc, partman, gui, *crypto, appConf);
-        //experimental tag
-        gui.radioReplace->setText(gui.radioReplace->text() + " (" + tr("Experimental","As In feature is not polished and may not work properly") + ")");
-        connect(gui.radioEntireDrive, &QRadioButton::toggled, gui.boxAutoPart, &QGroupBox::setEnabled);
-
+        connect(replacer, &Replacer::scanningChanged, this, [this](bool busy) {
+            if (currentPageIndex != Step::REPLACE) return;
+            if (ui::Context::isGUI()) {
+                gui.widgetStack->setEnabled(!busy);
+                gui.pushBack->setEnabled(!busy);
+                if (busy) gui.widgetStack->setCursor(Qt::WaitCursor);
+                else gui.widgetStack->unsetCursor();
+            } else {
+                clear();
+                renderCurrentPage();
+                refresh();
+            }
+        });
     }
 
     setupkeyboardbutton();
@@ -725,21 +700,7 @@ void MInstall::startup()
         partman->scan();
         autopart->scan();
         replacer->scan(false);
-        if (gui.comboDriveSystem->count() > 0) {
-            gui.comboDriveSystem->setCurrentIndex(0);
-            gui.radioEntireDrive->setChecked(true);
-            for (PartMan::Iterator it(*partman); *it; it.next()) {
-                if ((*it)->isVolume()) {
-                    // found at least one partition
-                    gui.radioCustomPart->setChecked(true);
-                    break;
-                }
-            }
-        } else {
-            gui.radioEntireDrive->setEnabled(false);
-            gui.boxAutoPart->setEnabled(false);
-            gui.radioCustomPart->setChecked(true);
-        }
+        autopart->selectDefaultMode(replacer->available());
         // Override with whatever is in the config.
         loadConfig(1);
     }
@@ -910,7 +871,7 @@ void MInstall::processNextPhase() noexcept
             proc.exec(u"sync"_s); // the sync(2) system call will block the GUI
             QStringList grubextra;
             swapman->install(grubextra);
-            bootman->install(grubextra);
+            bootman->install(grubextra, autopart->replacing());
 
             proc.advance(1, 1);
             proc.status(tr("Cleaning up"));
@@ -989,12 +950,6 @@ void MInstall::loadConfig(int stage) noexcept
     MSettings config(configFile, false);
 
     if (stage == 1) {
-        // Automatic or Manual partitioning
-        config.setSection(u"Storage"_s, gui.pageInstallation);
-        static constexpr const char *diskChoices[] = {"Drives", "Partitions"};
-        QRadioButton *const diskRadios[] = {gui.radioEntireDrive, gui.radioCustomPart};
-        config.manageRadios(u"Target"_s, 2, diskChoices, diskRadios);
-
         // Storage and partition management
         autopart->manageConfig(config);
         partman->loadConfig(config);
@@ -1033,18 +988,8 @@ void MInstall::saveConfig() noexcept
     config.setString(u"Version"_s, u"" CODEBASE_VERSION ""_s);
     config.setString(u"Product"_s, PROJECTNAME + ' ' + PROJECTVERSION);
 
-    // Automatic or Manual partitioning
-    config.setSection(u"Storage"_s, gui.pageInstallation);
-    static constexpr const char *diskChoices[] = {"Drives", "Partitions"};
-    QRadioButton *const diskRadios[] = {gui.radioEntireDrive, gui.radioCustomPart};
-    config.manageRadios(u"Target"_s, 2, diskChoices, diskRadios);
-
-    // Storage and partition management
-    if(gui.radioEntireDrive->isChecked()) {
-        autopart->manageConfig(config);
-    } else {
-        partman->saveConfig(config);
-    }
+    autopart->manageConfig(config);
+    if (!autopart->entireDrive()) partman->saveConfig(config);
     crypto->manageConfig(config);
 
     bootman->manageConfig(config);
@@ -1101,188 +1046,27 @@ int MInstall::showPage(int curr, int next) noexcept
             }
         }
         return form->onLeave ? form->onLeave(next) : next;
-    } else if (curr == Step::INSTALLATION && next > curr) {
-        if (gui.radioEntireDrive->isChecked()) {
-            if (!autopart->validate(automatic, PROJECTNAME)) {
-                return curr;
-            }
-            if (gui.checkEncryptAuto->isChecked()) {
-                return Step::ENCRYPTION;
-            }
-            return Step::CONFIRM;
-        } else if (gui.radioCustomPart->isChecked()) {
-            return Step::PARTITIONS;
-        }
-    } else if (curr == Step::PARTITIONS) {
-        if (ui::Context::isTUI()) {
-            return next > curr ? next : Step::INSTALLATION;
-        }
-        if (next > curr) {
-            if (!partman->validate(automatic)) {
-                nextFocus = gui.treePartitions;
-                return curr;
-            }
-            if (!pretend && !(base && base->saveHomeBasic())) {
-                QMessageBox msgbox(this);
-                msgbox.setIcon(QMessageBox::Critical);
-                msgbox.setText(tr("The data in /home cannot be preserved because"
-                    " the required information could not be obtained."));
-                msgbox.exec();
-                return curr;
-            }
-            for (PartMan::Iterator it(*partman); *it; it.next()) {
-                if ((*it)->willEncrypt()) {
-                    return Step::ENCRYPTION;
-                }
-            }
-            return Step::CONFIRM;
-        }
-        return Step::INSTALLATION;
-
     }
     return next;
 }
 
 void MInstall::pageDisplayed(int next) noexcept
 {
+    if (!ui::Context::isGUI()) return;
     bool enableBack = true, enableNext = true;
-    if (ui::Context::isGUI() && !modeOOBE) {
-        // progress bar shown only for install and configuration pages.
+    if (!modeOOBE) {
         gui.boxInstall->setVisible(next >= Step::BOOT && next <= Step::TIPS);
-        // save the last tip and stop it updating when the progress page is hidden.
         if (next != Step::TIPS) ixTipStart = ixTip;
     }
-
-    // This prevents the user accidentally skipping the confirmation.
-    if (ui::Context::isGUI()) {
-        gui.pushNext->setDefault(next != Step::CONFIRM);
-    }
-
-    // GUI-specific help text and widget updates
-    if (ui::Context::isGUI()) {
+    gui.pushNext->setDefault(next != Step::CONFIRM);
     const auto form = forms.constFind(next);
     if (form != forms.cend()) {
         if (next != Step::SPLASH || phase <= PH_READY) gui.textHelp->setText(form->page->help);
         enableNext = !form->page->inputError().field;
     }
     switch (next) {
-    case Step::INSTALLATION:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Installation Options") + "</b><br/>"_L1
-            + tr("If you are running Mac OS or Windows OS (from Vista onwards), you may have to use that system's software to set up partitions and boot manager before installing.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Dual drive") + "</b><br/>"_L1
-            + tr("If your system has multiple storage drives, this option allows you to have the system files on one drive (the System drive),"
-                " while keeping the data of all users on a separate drive (the Home drive).") + "</p>"_L1
-            "<p><b>"_L1 + tr("Using the root-home space slider") + "</b><br/>"_L1
-            + tr("The drive can be divided into separate system (root) and user data (home) partitions using the slider.") + "</p>"_L1
-            "<p>"_L1 + tr("The <b>root</b> partition will contain the operating system and applications.") + "<br/>"_L1
-            + tr("The <b>home</b> partition will contain the data of all users, such as their settings, files, documents, pictures, music, videos, etc.") + "</p>"_L1
-            "<p>"_L1 + tr("Move the slider to the right to increase the space for <b>root</b>. Move it to the left to increase the space for <b>home</b>.") + "<br/>"_L1
-            + tr("Move the slider all the way to the right if you want both root and home on the same partition.") + "</p>"_L1
-            "<p>"_L1 + tr("Keeping the home directory in a separate partition improves the reliability of operating system upgrades. It also makes backing up and recovery easier."
-                " This can also improve overall performance by constraining the system files to a defined portion of the drive.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Encryption") + "</b><br/>"_L1
-            + tr("Encryption is possible via LUKS. A password is required.") + "</p>"_L1
-            "<p>"_L1 + tr("A separate unencrypted boot partition is required.") + "</p>"_L1
-            "<p>"_L1 + tr("When encryption is used with autoinstall, the separate boot partition will be automatically created.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Using a custom disk layout") + "</b><br/>"_L1
-            + tr("If you need more control over where %1 is installed to, select \"<b>%2</b>\" and click <b>Next</b>."
-                " On the next page, you will then be able to select and configure the storage devices and"
-                " partitions you need.").arg(PROJECTNAME, gui.radioCustomPart->text().remove('&')) + "</p>"_L1
-            "<p><b>"_L1 + tr("Replace existing installation") + "</b><br/>"_L1 + tr("Replace existing installation option will attempt to replace an existing installation with the same "
-                "disk configuration as the existing installation.  Home directories are preserved."));
-        break;
-
-    case Step::PARTITIONS:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Choose Partitions") + "</b><br/>"_L1
-            + tr("The partition list allows you to choose what partitions are used for this installation.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Device</i> - This is the block device name that is, or will be, assigned to the created partition.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Size</i> - The size of the partition. This can only be changed on a new layout.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Use For</i> - To use this partition in an installation, you must select something here.")
-            + "<table border='1'>"_L1
-            "<tr><td>FORMAT</td><td>"_L1 + tr("Format without mounting") + "</td></tr>"_L1
-            "<tr><td>BIOS-GRUB</td><td>"_L1 + tr("BIOS Boot GPT partition for GRUB") + "</td></tr>"_L1
-            "<tr><td>ESP</td><td rowspan='2'>"_L1 + tr("EFI System Partition") + "</td></tr>"_L1
-            "<tr><td>/boot/efi</td></tr>"_L1
-            "<tr><td>/boot</td><td>"_L1 + tr("Boot manager") + "</td></tr>"_L1
-            "<tr><td>/</td><td>"_L1 + tr("System root") + "</td></tr>"_L1
-            "<tr><td>/home</td><td>"_L1 + tr("User data") + "</td></tr>"_L1
-            "<tr><td>/usr</td><td>"_L1 + tr("Static data") + "</td></tr>"_L1
-            "<tr><td>/var</td><td>"_L1 + tr("Variable data") + "</td></tr>"_L1
-            "<tr><td>/tmp</td><td>"_L1 + tr("Temporary files") + "</td></tr>"_L1
-            "<tr><td>/swap</td><td>"_L1 + tr("Swap files") + "</td></tr>"_L1
-            "<tr><td>SWAP</td><td>"_L1 + tr("Swap partition") + "</td></tr>"_L1
-            "</table>"_L1
-            + tr("In addition to the above, you can also type your own mount point. Custom mount points must start with a slash (\"/\").") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Label</i> - The label that is assigned to the partition once it has been formatted.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Encrypt</i> - Use LUKS encryption for this partition. The password applies to all partitions selected for encryption.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Format</i> - This is the partition's format. Available formats depend on what the partition is used for."
-                " When working with an existing layout, you may be able to preserve the format of the partition by selecting <b>Preserve</b>.") + "<br/>"_L1
-            + tr("Selecting <b>Preserve /home</b> for the root partition preserves the contents of the /home directory, deleting everything else."
-                " This option can only be used when /home is on the same partition as the root partition.") + "</p>"_L1
-            "<p>"_L1 + tr("The ext2, ext3, ext4, jfs, xfs and btrfs Linux filesystems are supported and ext4 is recommended.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Check</i> - Check and correct for bad blocks on the drive (not supported for all formats)."
-                " This is very time consuming, so you may want to skip this step unless you suspect that your drive has bad blocks.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Mount Options</i> - This specifies mounting options that will be used for this partition.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Dump</i> - Instructs the dump utility to include this partition in the backup.") + "</p>"_L1
-            "<p>"_L1 + tr("<i>Pass</i> - The sequence in which this file system is to be checked at boot. If zero, the file system is not checked.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Menus and actions") + "</b><br/>"_L1
-            + tr("A variety of actions are available by right-clicking any drive or partition item in the list.") + "<br/>"_L1
-            + tr("The buttons to the right of the list can also be used to manipulate the entries.") + "</p>"_L1
-            "<p>"_L1 + tr("The installer cannot modify the layout already on the drive."
-                " To create a custom layout, mark the drive for a new layout with the <b>New layout</b> menu action"
-                " or button (%1). This clears the existing layout.").arg(u"<img src=':/edit-clear-all'/>"_s) + "</p>"_L1
-            "<p><b>"_L1 + tr("Basic layout requirements") + "</b><br/>"_L1
-            + tr("%1 requires a root partition. The swap partition is optional but highly recommended."
-                " If you want to use the Suspend-to-Disk feature of %1, you will need a swap partition that is larger than your physical memory size.").arg(PROJECTNAME) + "</p>"_L1
-            "<p>"_L1 + tr("If you choose a separate /home partition it will be easier for you to upgrade in the future,"
-                " but this will not be possible if you are upgrading from an installation that does not have a separate home partition.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Active partition") + "</b><br/>"_L1
-            + tr("For the installed operating system to boot, the appropriate partition (usually the boot or root partition) must be the marked as active.") + "</p>"_L1
-            "<p>"_L1 + tr("The active partition of a drive can be chosen using the <b>Active partition</b> menu action.") + "<br/>"_L1
-            + tr("A partition with an asterisk (*) next to its device name is, or will become, the active partition.") + "</p>"_L1
-            "<p><b>"_L1 + tr("EFI System Partition") + "</b><br/>"_L1
-            + tr("If your system uses the Extensible Firmware Interface (EFI), a partition known as the EFI System Partition (ESP) is required for the system to boot.") + "<br/>"_L1
-            + tr("These systems do not require any partition marked as Active, but instead require a partition formatted with a FAT file system, marked as an ESP.") + "<br/>"_L1
-            + tr("Most systems built within the last 10 years use EFI.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Boot partition") + "</b><br/>"_L1
-            + tr("This partition is generally only required for root partitions on virtual devices such as encrypted, LVM or software RAID volumes.") + "<br/>"_L1
-            + tr("It contains a basic kernel and drivers used to access the encrypted disk or virtual devices.") + "</p>"_L1
-            "<p><b>"_L1 + tr("BIOS-GRUB partition") + "</b><br/>"_L1
-            + tr("When using a GPT-formatted drive on a non-EFI system, a 1MB BIOS boot partition is required when using GRUB.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Need help creating a layout?") + "</b><br/>"_L1
-            + tr("Just right-click on a drive and select <b>Layout Builder</b> from the menu. This can create a layout similar to that of the regular install.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Upgrading") + "</b><br/>"_L1
-            + tr("To upgrade from an existing Linux installation, select the same home partition as before and select <b>Preserve</b> as the format.") + "</p>"_L1
-            "<p>"_L1 + tr("If you do not use a separate home partition, select <b>Preserve /home</b> on the root file system entry to preserve the existing /home directory located on your root partition."
-                " The installer will only preserve /home, and will delete everything else. As a result, the installation will take much longer than usual.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Preferred Filesystem Type") + "</b><br/>"_L1
-            + tr("For %1, you may choose to format the partitions as ext2, ext3, ext4, f2fs, jfs, xfs or btrfs.").arg(PROJECTNAME) + "</p>"_L1
-            "<p>"_L1 + tr("Additional compression options are available for drives using btrfs."
-                " Lzo is fast, but the compression is lower. Zlib is slower, with higher compression.") + "</p>"_L1
-            "<p><b>"_L1 + tr("System partition management tool") + "</b><br/>"_L1
-            + tr("For more control over the drive layouts (such as modifying the existing layout on a disk), click the"
-                " partition management button (%1). This will run the operating system's partition management tool,"
-                " which will allow you to create the exact layout you need.").arg(u"<img src=':/partitionmanager'/>"_s) + "</p>"_L1
-            "<p><b>"_L1 + tr("Encryption") + "</b><br/>"_L1
-            + tr("Encryption is possible via LUKS. A password is required.") + "</p>"_L1
-            "<p>"_L1 + tr("A separate unencrypted boot partition is required.") + "</p>"_L1
-            "<p>"_L1 + tr("To preserve an encrypted partition, right-click on it and select <b>Unlock</b>. In the dialog that appears, enter a name for the virtual device and the password."
-                " When the device is unlocked, the name you chose will appear under <i>Virtual Devices</i>, with similar options to that of a regular partition.") + "</p><p>"_L1
-            + tr("For the encrypted partition to be unlocked at boot, it needs to be added to the crypttab file. Use the <b>Add to crypttab</b> menu action to do this.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Other partitions") + "</b><br/>"_L1
-            + tr("The installer allows other partitions to be created or used for other purposes, however be mindful that older systems cannot handle drives with more than 4 partitions.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Subvolumes") + "</b><br/>"_L1
-            + tr("Some file systems, such as Btrfs, support multiple subvolumes in a single partition."
-                " These are not physical subdivisions, and so their order does not matter.") + "<br/>"_L1
-            + tr("Use the <b>Scan subvolumes</b> menu action to search an existing Btrfs partition for subvolumes."
-                " To create a new subvolume, use the <b>New subvolume</b> menu action.") + "</p><p>"_L1
-            + tr("Existing subvolumes can be preserved, however the name must remain the same.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Virtual Devices") + "</b><br/>"_L1
-            + tr("If the installer detects any virtual devices such as opened LUKS partitions, LVM logical volumes or software-based RAID volumes, they may be used for the installation.") + "</p>"_L1
-            "<p>"_L1 + tr("The use of virtual devices (beyond preserving encrypted file systems) is an advanced feature. You may have to edit some files (eg. initramfs, crypttab, fstab) to ensure the virtual devices used are created upon boot.") + "</p>"_L1);
-        break;
-
     case Step::CONFIRM: // Confirmation and review.
+        enableNext = partman && partman->plan.rowCount() > 0;
         if (!automatic) {
             core.sleep(500, true); // Prevent accidentally skipping the confirmation.
         }
@@ -1305,13 +1089,13 @@ void MInstall::pageDisplayed(int next) noexcept
         break;
     }
 
-        gui.pushBack->setEnabled(enableBack);
-        gui.pushNext->setEnabled(enableNext);
-    } // end if (ui::Context::isGUI())
+    gui.pushBack->setEnabled(enableBack);
+    gui.pushNext->setEnabled(enableNext);
 }
 
 void MInstall::gotoPage(int next) noexcept
 {
+    if (replacer && replacer->scanning()) return;
     if (ui::Context::isGUI()) {
         gui.pushBack->setEnabled(false);
         gui.pushNext->setEnabled(false);
@@ -1419,6 +1203,8 @@ void MInstall::gotoPage(int next) noexcept
         }
     }
 
+    if (curr != next && form != forms.cend() && form->onShown) form->onShown();
+
     // automatic installation (GUI only)
     if (ui::Context::isGUI() && automatic) {
         if (!MSettings::isBadWidget(gui.widgetStack->currentWidget()) && next > curr) {
@@ -1474,7 +1260,6 @@ void MInstall::changeEvent(QEvent *event) noexcept
         col.setAlpha(200);
         pal.setColor(QPalette::Base, col);
         gui.textHelp->setPalette(pal);
-        if (autopart) autopart->refresh();
     }
 }
 
@@ -1655,293 +1440,6 @@ void MInstall::runKeyboardSetup() noexcept
 
 // TUI Functions
 
-void MInstall::setupPageInstallationTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageInstallation...";
-
-    // Create button group for radio buttons
-    tui_installButtonGroup = new qtui::TButtonGroup(this);
-
-    // Create TUI label for install type heading
-    tui_labelInstallType = new ui::QLabel();
-    tui_labelInstallType->setPosition(2, 2);
-    tui_labelInstallType->setText(gui.boxInstallationType->title());
-    tui_labelInstallType->show();
-
-    // Create TUI radio buttons
-    tui_radioEntireDrive = new ui::QRadioButton();
-    tui_radioEntireDrive->setText(gui.radioEntireDrive->text());
-    tui_radioEntireDrive->setPosition(4, 4);
-    tui_radioEntireDrive->setChecked(true);
-    tui_radioEntireDrive->setFocus(true);  // Initial focus on first option
-    tui_radioEntireDrive->setButtonGroup(nullptr, tui_installButtonGroup);
-    tui_radioEntireDrive->show();
-
-    tui_radioCustomPart = new ui::QRadioButton();
-    tui_radioCustomPart->setText(gui.radioCustomPart->text());
-    tui_radioCustomPart->setPosition(6, 4);
-    tui_radioCustomPart->setButtonGroup(nullptr, tui_installButtonGroup);
-    tui_radioCustomPart->show();
-
-    tui_radioReplace = new ui::QRadioButton();
-    tui_radioReplace->setText(gui.radioReplace->text());
-    tui_radioReplace->setPosition(8, 4);
-    tui_radioReplace->setButtonGroup(nullptr, tui_installButtonGroup);
-    tui_radioReplace->show();
-
-    tui_checkDualDrive = new ui::QCheckBox();
-    tui_checkDualDrive->setText(gui.checkDualDrive->text());
-    tui_checkDualDrive->setPosition(4, 60);
-    tui_checkDualDrive->show();
-
-    tui_labelDriveSystem = new ui::QLabel();
-    tui_labelDriveSystem->setPosition(10, 4);
-    tui_labelDriveSystem->setText(gui.labelDriveSystem->text());
-    tui_labelDriveSystem->show();
-
-    tui_comboDriveSystem = new ui::QComboBox();
-    tui_comboDriveSystem->setPosition(10, 20);
-    tui_comboDriveSystem->setWidth(30);
-    tui_comboDriveSystem->show();
-
-    tui_labelDriveHome = new ui::QLabel();
-    tui_labelDriveHome->setPosition(12, 4);
-    tui_labelDriveHome->setText(gui.labelDriveHome->text());
-    tui_labelDriveHome->show();
-
-    tui_comboDriveHome = new ui::QComboBox();
-    tui_comboDriveHome->setPosition(12, 20);
-    tui_comboDriveHome->setWidth(30);
-    tui_comboDriveHome->show();
-
-    tui_sliderPart = new ui::QSlider();
-    tui_sliderPart->setPosition(14, 4);
-    tui_sliderPart->setWidth(50);
-    tui_sliderPart->setRange(0, 100);
-    tui_sliderPart->setSingleStep(1);
-    tui_sliderPart->setPageStep(10);
-    tui_sliderPart->setLeftLabel(gui.labelSliderRoot->text());
-    tui_sliderPart->setRightLabel(gui.labelSliderHome->text());
-    tui_sliderPart->show();
-
-    tui_checkEncryptAuto = new ui::QCheckBox();
-    tui_checkEncryptAuto->setPosition(16, 4);
-    tui_checkEncryptAuto->setText(gui.checkEncryptAuto->text());
-    tui_checkEncryptAuto->show();
-
-    tui_focusInstallationField = 0;
-    syncInstallationTuiFromGui();
-}
-
-void MInstall::syncInstallationTuiFromGui() noexcept
-{
-    if (!tui_comboDriveSystem || !tui_comboDriveHome || !tui_checkDualDrive) {
-        return;
-    }
-
-    if (tui_comboDriveSystem->count() != gui.comboDriveSystem->count()) {
-        tui_comboDriveSystem->clear();
-        for (int i = 0; i < gui.comboDriveSystem->count(); ++i) {
-            tui_comboDriveSystem->addItem(gui.comboDriveSystem->itemText(i), gui.comboDriveSystem->itemData(i));
-        }
-    }
-    if (tui_comboDriveHome->count() != gui.comboDriveHome->count()) {
-        tui_comboDriveHome->clear();
-        for (int i = 0; i < gui.comboDriveHome->count(); ++i) {
-            tui_comboDriveHome->addItem(gui.comboDriveHome->itemText(i), gui.comboDriveHome->itemData(i));
-        }
-    }
-
-    tui_comboDriveSystem->setCurrentIndex(gui.comboDriveSystem->currentIndex());
-    tui_comboDriveHome->setCurrentIndex(gui.comboDriveHome->currentIndex());
-
-    tui_checkDualDrive->setChecked(gui.checkDualDrive->isChecked());
-    if (tui_checkEncryptAuto) {
-        tui_checkEncryptAuto->setChecked(gui.checkEncryptAuto->isChecked());
-    }
-
-    if (tui_radioEntireDrive) tui_radioEntireDrive->setChecked(gui.radioEntireDrive->isChecked());
-    if (tui_radioCustomPart) tui_radioCustomPart->setChecked(gui.radioCustomPart->isChecked());
-    if (tui_radioReplace) tui_radioReplace->setChecked(gui.radioReplace->isChecked());
-    if (gui.radioEntireDrive->isChecked()) tui_focusInstallation = 0;
-    if (gui.radioCustomPart->isChecked()) tui_focusInstallation = 1;
-    if (gui.radioReplace->isChecked()) tui_focusInstallation = 2;
-
-    if (tui_sliderPart) {
-        // Sync slider range from GUI spinbox limits
-        tui_sliderPart->setMinimum(gui.spinRoot->minimum());
-        tui_sliderPart->setMaximum(100); // Allow 100% for combined root+home
-        if (tui_focusInstallationField != 6) {
-            tui_sliderPart->setValue(gui.spinRoot->value());
-        }
-    }
-
-    const bool autoPartEnabled = gui.boxAutoPart->isEnabled();
-    const bool dualDrive = gui.checkDualDrive->isChecked();
-    if (tui_labelDriveSystem) tui_labelDriveSystem->setEnabled(autoPartEnabled);
-    tui_comboDriveSystem->setEnabled(autoPartEnabled);
-    if (tui_labelDriveHome) tui_labelDriveHome->setEnabled(autoPartEnabled && dualDrive);
-    tui_comboDriveHome->setEnabled(autoPartEnabled && dualDrive);
-    // Slider only visible for regular install without dual drives
-    if (tui_sliderPart) {
-        const bool showSlider = autoPartEnabled && !dualDrive && gui.radioEntireDrive->isChecked();
-        if (showSlider) tui_sliderPart->show();
-        else tui_sliderPart->hide();
-    }
-    if (tui_checkDualDrive) tui_checkDualDrive->setEnabled(autoPartEnabled);
-    if (tui_checkEncryptAuto) tui_checkEncryptAuto->setEnabled(autoPartEnabled);
-}
-
-void MInstall::setupPagePartitionsTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pagePartitions...";
-
-    tui_labelPartitionsInfo = new ui::QLabel();
-    tui_labelPartitionsInfo->setPosition(1, 2);
-    tui_labelPartitionsInfo->setText(tr("Custom Partitioning"));
-    tui_labelPartitionsInfo->show();
-
-    tui_partitionRow = 0;
-    tui_partitionCol = 0;
-    tui_partitionScroll = 0;
-    tui_partitionEditing = false;
-    tui_partitionEditIsLabel = false;
-    tui_partitionEditIsSize = false;
-    tui_partitionUnlocking = false;
-    tui_unlockDevice = nullptr;
-    tui_unlockError.clear();
-
-    if (!tui_buttonPartitionsApply) {
-        tui_buttonPartitionsApply = new qtui::TPushButton(tr("Apply"));
-        tui_buttonPartitionsApply->setPosition(19, 2);
-        tui_buttonPartitionsApply->show();
-        connect(tui_buttonPartitionsApply, &qtui::TPushButton::clicked, this, [this]() noexcept {
-            gotoAfterPartitionsTui();
-        });
-    }
-
-    if (!tui_partitionLabelEdit) {
-        tui_partitionLabelEdit = new qtui::TLineEdit();
-        tui_partitionLabelEdit->setWidth(10);
-    }
-    if (!tui_partitionSizeEdit) {
-        tui_partitionSizeEdit = new qtui::TLineEdit();
-        tui_partitionSizeEdit->setWidth(8);
-    }
-    if (!tui_unlockPassEdit) {
-        tui_unlockPassEdit = new qtui::TLineEdit();
-        tui_unlockPassEdit->setWidth(24);
-        tui_unlockPassEdit->setEchoMode(qtui::TLineEdit::Password);
-    }
-}
-
-void MInstall::renderPageInstallation() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    syncInstallationTuiFromGui();
-
-    // Render label
-    if (tui_labelInstallType) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelInstallType->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Render radio buttons
-    if (tui_radioEntireDrive) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioEntireDrive->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_radioCustomPart) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioCustomPart->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_radioReplace) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioReplace->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_checkDualDrive) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkDualDrive->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelDriveSystem) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelDriveSystem->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_comboDriveSystem) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboDriveSystem->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelDriveHome) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelDriveHome->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_comboDriveHome) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboDriveHome->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_sliderPart) {
-        auto* tuiWidget = dynamic_cast<qtui::TSlider*>(tui_sliderPart->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_checkEncryptAuto) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkEncryptAuto->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Instructions
-    mvprintw(18, 4, "TAB: navigate | SPACE: toggle | LEFT/RIGHT: slider | ENTER: continue");
-
-    // Render any open combo popup LAST so it appears on top of other widgets
-    if (tui_comboDriveSystem) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboDriveSystem->tuiWidget());
-        if (tuiWidget && tuiWidget->isPopupVisible()) {
-            tuiWidget->renderPopup();
-        }
-    }
-    if (tui_comboDriveHome) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboDriveHome->tuiWidget());
-        if (tuiWidget && tuiWidget->isPopupVisible()) {
-            tuiWidget->renderPopup();
-        }
-    }
-}
-
 bool MInstall::processDeferredActions() noexcept
 {
     if (!ui::Context::isTUI()) {
@@ -1955,377 +1453,6 @@ bool MInstall::processDeferredActions() noexcept
         return true;
     }
     return false;
-}
-
-void MInstall::renderPagePartitions() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    // Render title
-    if (tui_labelPartitionsInfo) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelPartitionsInfo->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Build device list
-    std::vector<PartMan::Device*> devices;
-    if (partman) {
-        for (PartMan::Iterator it(*partman); PartMan::Device *device = *it; it.next()) {
-            if (device->type == PartMan::Device::DRIVE ||
-                device->type == PartMan::Device::PARTITION ||
-                device->type == PartMan::Device::VIRTUAL ||
-                device->type == PartMan::Device::SUBVOLUME) {
-                devices.push_back(device);
-            }
-        }
-    }
-
-    // Ensure selection is within bounds
-    if (tui_partitionRow >= static_cast<int>(devices.size())) {
-        tui_partitionRow = devices.empty() ? 0 : static_cast<int>(devices.size()) - 1;
-    }
-
-    // Column headers
-    const int colDevice = 2;
-    const int colSize = 18;
-    const int colUseFor = 30;
-    const int colLabel = 44;
-    const int colFormat = 60;
-    const int colEncrypt = 76;
-
-    attron(A_BOLD | A_UNDERLINE);
-    mvprintw(3, colDevice, "Device");
-    mvprintw(3, colSize, "Size");
-    mvprintw(3, colUseFor, "Use For");
-    mvprintw(3, colLabel, "Label");
-    mvprintw(3, colFormat, "Format");
-    mvprintw(3, colEncrypt, "Encrypt");
-    attroff(A_BOLD | A_UNDERLINE);
-
-    // Calculate visible rows
-    const int startRow = 4;
-    const int maxVisibleRows = 12;
-
-    // Adjust scroll
-    if (tui_partitionRow < tui_partitionScroll) {
-        tui_partitionScroll = tui_partitionRow;
-    } else if (tui_partitionRow >= tui_partitionScroll + maxVisibleRows) {
-        tui_partitionScroll = tui_partitionRow - maxVisibleRows + 1;
-    }
-
-    // Render device rows
-    for (int i = 0; i < maxVisibleRows && (tui_partitionScroll + i) < static_cast<int>(devices.size()); ++i) {
-        int idx = tui_partitionScroll + i;
-        PartMan::Device *dev = devices[idx];
-        int row = startRow + i;
-        bool selected = (idx == tui_partitionRow);
-
-        // Clear the row
-        move(row, colDevice);
-        clrtoeol();
-
-        // Indentation based on device type
-        int indent = 0;
-        QString prefix;
-        if (dev->type == PartMan::Device::PARTITION || dev->type == PartMan::Device::VIRTUAL) {
-            indent = 2;
-            prefix = "├─";
-        } else if (dev->type == PartMan::Device::SUBVOLUME) {
-            indent = 4;
-            prefix = "└─";
-        }
-
-        // Device name
-        QString devName = prefix + dev->name;
-        mvprintw(row, colDevice + indent, "%-14s", devName.left(14).toUtf8().constData());
-
-        // Size
-        if (dev->size > 0) {
-            QString sizeStr;
-            if (dev->size >= TB) {
-                sizeStr = QString::number(dev->size / (double)TB, 'f', 1) + " TB";
-            } else if (dev->size >= GB) {
-                sizeStr = QString::number(dev->size / (double)GB, 'f', 1) + " GB";
-            } else if (dev->size >= MB) {
-                sizeStr = QString::number(dev->size / (double)MB, 'f', 1) + " MB";
-            } else {
-                sizeStr = QString::number(dev->size / (double)KB, 'f', 0) + " KB";
-            }
-            if (selected && tui_partitionCol == PART_COL_SIZE) {
-                attron(A_REVERSE);
-            }
-            mvprintw(row, colSize, "%-10s", sizeStr.toUtf8().constData());
-            if (selected && tui_partitionCol == PART_COL_SIZE) {
-                attroff(A_REVERSE);
-            }
-        }
-
-        // Use For (mount point)
-        if (dev->type != PartMan::Device::DRIVE) {
-            QString useFor = dev->usefor.isEmpty() ? "-" : dev->usefor;
-            if (selected && tui_partitionCol == PART_COL_USEFOR) {
-                attron(A_REVERSE);
-            }
-            mvprintw(row, colUseFor, "%-12s", useFor.left(12).toUtf8().constData());
-            if (selected && tui_partitionCol == PART_COL_USEFOR) {
-                attroff(A_REVERSE);
-            }
-        }
-
-        // Label
-        if (dev->type != PartMan::Device::DRIVE) {
-            QString label;
-            bool editableLabel = (dev->format != "PRESERVE"_L1 && dev->format != "DELETE"_L1)
-                && (dev->type == PartMan::Device::SUBVOLUME || !dev->usefor.isEmpty());
-            if (editableLabel) {
-                label = dev->label;
-            } else {
-                label = dev->curLabel;
-            }
-            if (label.isEmpty()) label = "-";
-            if (selected && tui_partitionCol == PART_COL_LABEL) {
-                attron(A_REVERSE);
-            }
-            mvprintw(row, colLabel, "%-12s", label.left(12).toUtf8().constData());
-            if (selected && tui_partitionCol == PART_COL_LABEL) {
-                attroff(A_REVERSE);
-            }
-        }
-
-        // Format
-        {
-            QString fmt;
-            if (dev->format.isEmpty() && dev->curFormat.isEmpty()) {
-                fmt = "-";
-            } else if (dev->format.isEmpty()) {
-                fmt = dev->curFormat;
-            } else {
-                fmt = dev->shownFormat(dev->format);
-            }
-            if (!fmt.isEmpty()) {
-                // "Preserve /home (ext4)" doesn't fit the 16-char Format column;
-                // drop the parenthetical filesystem name only when it would overflow.
-                if (fmt.length() > 16) {
-                    const int parenIdx = fmt.indexOf(QStringLiteral(" ("));
-                    if (parenIdx >= 0) fmt.truncate(parenIdx);
-                }
-                if (selected && tui_partitionCol == PART_COL_FORMAT) {
-                    attron(A_REVERSE);
-                }
-                mvprintw(row, colFormat, "%-16s", fmt.left(16).toUtf8().constData());
-                if (selected && tui_partitionCol == PART_COL_FORMAT) {
-                    attroff(A_REVERSE);
-                }
-            }
-        }
-
-        // Encrypt
-        if (dev->type == PartMan::Device::PARTITION && dev->canEncrypt()) {
-            mvprintw(row, colEncrypt, "[%c]", dev->encrypt ? 'X' : ' ');
-        }
-
-    }
-
-    // Scroll indicators
-    if (tui_partitionScroll > 0) {
-        mvprintw(startRow - 1, 70, "▲ more");
-    }
-    if (tui_partitionScroll + maxVisibleRows < static_cast<int>(devices.size())) {
-        mvprintw(startRow + maxVisibleRows, 70, "▼ more");
-    }
-
-    // Show editing dropdown if in edit mode
-    tui_partitionPopupVisible = false;
-    if (tui_partitionEditing && tui_partitionRow < static_cast<int>(devices.size())
-        && !tui_partitionEditIsLabel && !tui_partitionEditIsSize) {
-        PartMan::Device *dev = devices[tui_partitionRow];
-        QStringList options;
-        int popupCol = (tui_partitionCol == PART_COL_USEFOR) ? colUseFor : colFormat;
-
-        if (tui_partitionCol == PART_COL_USEFOR) {
-            options = dev->allowedUsesFor();
-            options.prepend(u"-"_s);
-        } else {
-            options = dev->allowedFormats();
-        }
-
-        // Draw popup box
-        int popupRow = startRow + (tui_partitionRow - tui_partitionScroll) + 1;
-        int popupHeight = qMin(static_cast<int>(options.size()), 8);
-        int scrollOffset = 0;
-
-        // Ensure popup doesn't go off screen
-        if (popupRow + popupHeight > 16) {
-            popupRow = 16 - popupHeight;
-        }
-
-        if (options.size() > 8) {
-            scrollOffset = qMax(0, tui_partitionEditIndex - 4);
-            scrollOffset = qMin(scrollOffset, static_cast<int>(options.size()) - 8);
-        }
-
-        tui_partitionPopupVisible = true;
-        tui_partitionPopupRow = popupRow;
-        tui_partitionPopupCol = popupCol;
-        tui_partitionPopupHeight = popupHeight;
-        tui_partitionPopupScroll = scrollOffset;
-
-        // Draw popup border and options
-        attron(A_REVERSE);
-        for (int i = 0; i < popupHeight; ++i) {
-            int optIdx = scrollOffset + i;
-
-            if (optIdx < options.size()) {
-                bool highlighted = (optIdx == tui_partitionEditIndex);
-                if (highlighted) {
-                    attroff(A_REVERSE);
-                    attron(A_BOLD);
-                }
-                QString displayOpt = (tui_partitionCol == PART_COL_FORMAT)
-                    ? dev->shownFormat(options[optIdx]) : options[optIdx];
-                if (tui_partitionCol == PART_COL_FORMAT && displayOpt.length() > 16) {
-                    const int parenIdx = displayOpt.indexOf(QStringLiteral(" ("));
-                    if (parenIdx >= 0) displayOpt.truncate(parenIdx);
-                }
-                mvprintw(popupRow + i, popupCol, "%-16s", displayOpt.left(16).toUtf8().constData());
-                if (highlighted) {
-                    attroff(A_BOLD);
-                    attron(A_REVERSE);
-                }
-            }
-        }
-        attroff(A_REVERSE);
-    }
-
-    const int sizeEditWidth = 8;
-    if (tui_partitionEditing && tui_partitionEditIsSize && tui_partitionSizeEdit
-        && tui_partitionRow < static_cast<int>(devices.size())) {
-        const int editRow = startRow + (tui_partitionRow - tui_partitionScroll);
-        tui_partitionSizeEdit->setPosition(editRow, colSize);
-        tui_partitionSizeEdit->setWidth(sizeEditWidth);
-        tui_partitionSizeEdit->show();
-        tui_partitionSizeEdit->setFocus(true);
-        tui_partitionSizeEdit->render();
-        const char *unitText = (tui_partitionSizeUnit == SIZE_UNIT_GB) ? "GB" : "MB";
-        mvprintw(editRow, colSize + sizeEditWidth + 3, "%s", unitText);
-    } else if (tui_partitionSizeEdit) {
-        tui_partitionSizeEdit->setFocus(false);
-        tui_partitionSizeEdit->hide();
-    }
-
-    if (tui_partitionEditing && tui_partitionEditIsLabel && tui_partitionLabelEdit
-        && tui_partitionRow < static_cast<int>(devices.size())) {
-        const int editRow = startRow + (tui_partitionRow - tui_partitionScroll);
-        tui_partitionLabelEdit->setPosition(editRow, colLabel);
-        tui_partitionLabelEdit->show();
-        tui_partitionLabelEdit->setFocus(true);
-        tui_partitionLabelEdit->render();
-    } else if (tui_partitionLabelEdit) {
-        tui_partitionLabelEdit->setFocus(false);
-        tui_partitionLabelEdit->hide();
-    }
-
-    // Instructions and action keys
-    if (tui_partitionUnlocking) {
-        move(17, 0); clrtoeol();
-        move(18, 0); clrtoeol();
-        move(19, 0); clrtoeol();
-
-        mvprintw(17, 2, "Password:");
-        if (tui_unlockPassEdit) {
-            tui_unlockPassEdit->setPosition(17, 12);
-            tui_unlockPassEdit->show();
-            tui_unlockPassEdit->setFocus(tui_unlockFocusPass);
-            tui_unlockPassEdit->render();
-        }
-        if (!tui_unlockFocusPass) attron(A_REVERSE);
-        mvprintw(17, 38, "[%c] Add to crypttab", tui_unlockAddCrypttab ? 'X' : ' ');
-        if (!tui_unlockFocusPass) attroff(A_REVERSE);
-
-        mvprintw(18, 2, "ENTER: unlock | TAB: switch focus | ESC: cancel");
-
-        if (!tui_unlockError.isEmpty()) {
-            mvprintw(19, 2, "%s", tui_unlockError.left(74).toUtf8().constData());
-        }
-    } else {
-        if (tui_unlockPassEdit) {
-            tui_unlockPassEdit->setFocus(false);
-            tui_unlockPassEdit->hide();
-        }
-        move(19, 0); clrtoeol();
-
-        if (tui_partitionEditing) {
-            if (tui_partitionEditIsSize) {
-                mvprintw(17, 2, "Type number | G/M: switch units | X: MAX | ENTER: apply | ESC: cancel");
-            } else {
-                mvprintw(17, 2, "UP/DOWN: select option | ENTER: apply | ESC: cancel");
-            }
-            move(18, 2); clrtoeol();
-            move(19, 2); clrtoeol();
-        } else {
-            mvprintw(17, 2, "UP/DOWN: select | LEFT/RIGHT: column | ENTER: edit | SPACE: toggle encrypt");
-
-            PartMan::Device *selectedDevice = nullptr;
-            if (tui_partitionRow < static_cast<int>(devices.size())) {
-                selectedDevice = devices[tui_partitionRow];
-            }
-            const bool canClear = selectedDevice && selectedDevice->type == PartMan::Device::DRIVE && !selectedDevice->isLocked();
-            const bool canAdd = selectedDevice && !selectedDevice->flags.oldLayout
-                && selectedDevice->driveFreeSpace(true) >= 1 * MB;
-            const bool canDelete = selectedDevice && selectedDevice->type != PartMan::Device::DRIVE
-                && !selectedDevice->flags.oldLayout;
-            const bool canNewSubvol = selectedDevice && selectedDevice->isVolume()
-                && selectedDevice->finalFormat() == "btrfs"_L1;
-            const bool canScanSubvols = canNewSubvol && !selectedDevice->willFormat();
-            const bool canUnlock = selectedDevice
-                && selectedDevice->type == PartMan::Device::PARTITION
-                && selectedDevice->flags.oldLayout
-                && selectedDevice->curFormat == "crypto_LUKS"_L1
-                && !selectedDevice->mapCount;
-            const bool canLock = selectedDevice
-                && selectedDevice->type == PartMan::Device::VIRTUAL
-                && selectedDevice->flags.volCrypto;
-            const bool canCrypttab = selectedDevice
-                && (selectedDevice->encrypt
-                    || (selectedDevice->flags.oldLayout && selectedDevice->curFormat == "crypto_LUKS"_L1));
-
-            int col = 2;
-            int row = 18;
-            move(18, 2); clrtoeol();
-            move(19, 2); clrtoeol();
-            auto printAction = [&](const char *text, bool enabled) {
-                if (!enabled) attron(A_DIM);
-                mvprintw(row, col, "%s", text);
-                if (!enabled) attroff(A_DIM);
-                col += static_cast<int>(std::strlen(text));
-            };
-
-            printAction("C: clear drive", canClear);
-            printAction(" | A: add partition", canAdd);
-            printAction(" | D: delete", canDelete);
-            printAction(" | N: new subvol", canNewSubvol);
-            printAction(" | S: scan subvols", canScanSubvols);
-            // Row 19 begins with the [Apply] button (rendered below); start text after it.
-            row = 19; col = 12;
-            printAction("R: reload", true);
-            printAction(" | P: partition manager", true);
-            printAction(" | TAB: focus apply", true);
-            if (canUnlock) printAction(" | U: unlock", true);
-            if (canLock) printAction(" | L: lock", true);
-            if (canCrypttab) printAction(" | T: crypttab", true);
-        }
-    }
-
-    // Render the Apply button last so the action-key footer never overwrites it.
-    // Hide it while editing a cell or unlocking, when the footer is replaced.
-    if (tui_buttonPartitionsApply && !tui_partitionEditing && !tui_partitionUnlocking) {
-        tui_buttonPartitionsApply->setFocus(tui_focusPartitions == 1);
-        tui_buttonPartitionsApply->render();
-    }
 }
 
 void MInstall::renderProgressBar() noexcept
@@ -2367,18 +1494,12 @@ void MInstall::renderCurrentPage() noexcept
         if (currentPageIndex == Step::TIPS) renderProgressBar();
         return;
     }
-    if (currentPageIndex == Step::INSTALLATION) {
-        renderPageInstallation();
-    } else if (currentPageIndex == Step::PARTITIONS) {
-        renderPagePartitions();
 
-    }
 }
 
 void MInstall::advanceTui() noexcept
 {
-    if (terminalForm(currentPageIndex)) gotoPage(currentPageIndex + 1);
-    else handleInput('\n');
+    gotoPage(currentPageIndex + 1);
 }
 
 void MInstall::handleInput(int key) noexcept
@@ -2389,8 +1510,8 @@ void MInstall::handleInput(int key) noexcept
 
     // Handle input based on current page
     if (auto *form = terminalForm(currentPageIndex)) {
-        if (form->handleControlKey(key)) return;
-        if ((key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) && !canGoBack()) return;
+        if ((key != TUI_KEY_ALT_LEFT || form->popupOpen()) && form->handleControlKey(key)) return;
+        if ((key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !form->editingText())) && !canGoBack()) return;
         if (currentPageIndex == Step::TIPS && (key == '\n' || key == KEY_ENTER)) return;
         if ((currentPageIndex == Step::SPLASH || currentPageIndex == Step::TERMS) && key == ' ') key = '\n';
         if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !form->editingText())) {
@@ -2402,652 +1523,6 @@ void MInstall::handleInput(int key) noexcept
         }
         return;
     }
-    if (currentPageIndex == Step::INSTALLATION) {
-        qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
-        qtui::TCheckBox* dualDrive = nullptr;
-        qtui::TComboBox* comboSystem = nullptr;
-        qtui::TComboBox* comboHome = nullptr;
-        qtui::TSlider* slider = nullptr;
-        qtui::TCheckBox* encryptAuto = nullptr;
-
-        if (tui_radioEntireDrive) {
-            radios[0] = dynamic_cast<qtui::TRadioButton*>(tui_radioEntireDrive->tuiWidget());
-        }
-        if (tui_radioCustomPart) {
-            radios[1] = dynamic_cast<qtui::TRadioButton*>(tui_radioCustomPart->tuiWidget());
-        }
-        if (tui_radioReplace) {
-            radios[2] = dynamic_cast<qtui::TRadioButton*>(tui_radioReplace->tuiWidget());
-        }
-        if (tui_checkDualDrive) {
-            dualDrive = dynamic_cast<qtui::TCheckBox*>(tui_checkDualDrive->tuiWidget());
-        }
-        if (tui_comboDriveSystem) {
-            comboSystem = dynamic_cast<qtui::TComboBox*>(tui_comboDriveSystem->tuiWidget());
-        }
-        if (tui_comboDriveHome) {
-            comboHome = dynamic_cast<qtui::TComboBox*>(tui_comboDriveHome->tuiWidget());
-        }
-        if (tui_sliderPart) {
-            slider = dynamic_cast<qtui::TSlider*>(tui_sliderPart->tuiWidget());
-        }
-        if (tui_checkEncryptAuto) {
-            encryptAuto = dynamic_cast<qtui::TCheckBox*>(tui_checkEncryptAuto->tuiWidget());
-        }
-
-        auto isFocusable = [&](int index) -> bool {
-            switch (index) {
-                case 0: return radios[0] && radios[0]->isEnabled();
-                case 1: return radios[1] && radios[1]->isEnabled();
-                case 2: return radios[2] && radios[2]->isEnabled();
-                case 3: return dualDrive && dualDrive->isEnabled();
-                case 4: return comboSystem && comboSystem->isEnabled();
-                case 5: return comboHome && comboHome->isEnabled();
-                case 6: return slider && slider->isEnabled() && slider->isVisible();
-                case 7: return encryptAuto && encryptAuto->isEnabled();
-                default: return false;
-            }
-        };
-
-        auto moveFocus = [&](int delta) {
-            int idx = tui_focusInstallationField;
-            for (int i = 0; i < 8; ++i) {
-                idx = (idx + delta + 8) % 8;
-                if (isFocusable(idx)) {
-                    tui_focusInstallationField = idx;
-                    break;
-                }
-            }
-        };
-
-        auto applyFocus = [&]() {
-            if (radios[0]) radios[0]->setFocus(tui_focusInstallationField == 0);
-            if (radios[1]) radios[1]->setFocus(tui_focusInstallationField == 1);
-            if (radios[2]) radios[2]->setFocus(tui_focusInstallationField == 2);
-            if (dualDrive) dualDrive->setFocus(tui_focusInstallationField == 3);
-            if (comboSystem) comboSystem->setFocus(tui_focusInstallationField == 4);
-            if (comboHome) comboHome->setFocus(tui_focusInstallationField == 5);
-            if (slider) slider->setFocus(tui_focusInstallationField == 6);
-            if (encryptAuto) encryptAuto->setFocus(tui_focusInstallationField == 7);
-        };
-
-        auto ensureFocus = [&]() {
-            if (!isFocusable(tui_focusInstallationField)) {
-                moveFocus(1);
-            }
-        };
-
-        const bool installFocusIsSlider = (tui_focusInstallationField == 6);
-        if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
-            gotoPage(currentPageIndex - 1);
-            return;
-        } else if (key == '\t' || (key == KEY_DOWN && !installFocusIsSlider)) {
-            moveFocus(1);
-        } else if (key == KEY_UP && !installFocusIsSlider) {
-            moveFocus(-1);
-        } else if (key == ' ') {
-            if (tui_focusInstallationField <= 2 && radios[tui_focusInstallationField]) {
-                radios[tui_focusInstallationField]->setChecked(true);
-                if (tui_focusInstallationField == 0) gui.radioEntireDrive->setChecked(true);
-                if (tui_focusInstallationField == 1) gui.radioCustomPart->setChecked(true);
-                if (tui_focusInstallationField == 2) gui.radioReplace->setChecked(true);
-                tui_focusInstallation = tui_focusInstallationField;
-                syncInstallationTuiFromGui();
-            } else if (tui_focusInstallationField == 3 && dualDrive) {
-                dualDrive->toggle();
-                gui.checkDualDrive->setChecked(dualDrive->isChecked());
-                syncInstallationTuiFromGui();
-            } else if (tui_focusInstallationField == 7 && encryptAuto) {
-                encryptAuto->toggle();
-                gui.checkEncryptAuto->setChecked(encryptAuto->isChecked());
-                syncInstallationTuiFromGui();
-            }
-        } else if (tui_focusInstallationField == 4 && comboSystem) {
-            comboSystem->handleKey(key);
-            gui.comboDriveSystem->setCurrentIndex(comboSystem->currentIndex());
-            syncInstallationTuiFromGui();
-        } else if (tui_focusInstallationField == 5 && comboHome) {
-            comboHome->handleKey(key);
-            gui.comboDriveHome->setCurrentIndex(comboHome->currentIndex());
-            syncInstallationTuiFromGui();
-        } else if (tui_focusInstallationField == 6 && slider) {
-            slider->handleKey(key);
-            gui.spinRoot->setValue(slider->value());
-            syncInstallationTuiFromGui();
-        }
-
-        if (key == '\n' || key == KEY_ENTER) {
-            if (tui_focusInstallationField == 4 && comboSystem && comboSystem->isPopupVisible()) {
-                comboSystem->handleKey(key);
-            } else if (tui_focusInstallationField == 5 && comboHome && comboHome->isPopupVisible()) {
-                comboHome->handleKey(key);
-            } else {
-                gotoPage(currentPageIndex + 1);
-            }
-        }
-
-        ensureFocus();
-        applyFocus();
-    } else if (currentPageIndex == Step::PARTITIONS) {
-        // Build device list for navigation
-        std::vector<PartMan::Device*> devices;
-        if (partman) {
-            for (PartMan::Iterator it(*partman); PartMan::Device *device = *it; it.next()) {
-                if (device->type == PartMan::Device::DRIVE ||
-                    device->type == PartMan::Device::PARTITION ||
-                    device->type == PartMan::Device::VIRTUAL ||
-                    device->type == PartMan::Device::SUBVOLUME) {
-                    devices.push_back(device);
-                }
-            }
-        }
-
-        const int deviceCount = static_cast<int>(devices.size());
-        PartMan::Device *selectedDevice = (tui_partitionRow < deviceCount) ? devices[tui_partitionRow] : nullptr;
-
-        if (key == TUI_KEY_ALT_LEFT
-            || (key == KEY_BACKSPACE && !tui_partitionEditing && !tui_partitionUnlocking)) {
-            gotoPage(Step::INSTALLATION);
-        } else if (key == '\t' || key == KEY_BTAB) {
-            tui_focusPartitions = (tui_focusPartitions + 1) % 2;
-            if (tui_buttonPartitionsApply) {
-                tui_buttonPartitionsApply->setFocus(tui_focusPartitions == 1);
-            }
-        } else if (tui_focusPartitions == 1 && tui_buttonPartitionsApply) {
-            if (tui_buttonPartitionsApply->handleKey(key)) {
-                // apply handled by button click signal
-            }
-        } else if (tui_partitionUnlocking) {
-            if (key == 27) { // ESC
-                tui_partitionUnlocking = false;
-                tui_unlockDevice = nullptr;
-                tui_unlockError.clear();
-            } else if (key == '\t') {
-                tui_unlockFocusPass = !tui_unlockFocusPass;
-            } else if (key == ' ' && !tui_unlockFocusPass) {
-                tui_unlockAddCrypttab = !tui_unlockAddCrypttab;
-            } else if (key == '\n' || key == KEY_ENTER) {
-                if (tui_unlockFocusPass) {
-                    if (!tui_unlockPassEdit || tui_unlockPassEdit->text().isEmpty()) {
-                        beep();
-                    } else if (tui_unlockDevice && crypto && partman) {
-                        const QByteArray password = tui_unlockPassEdit->text().toUtf8();
-                        if (crypto->open(tui_unlockDevice, password)) {
-                            tui_unlockDevice->usefor.clear();
-                            tui_unlockDevice->addToCrypttab = tui_unlockAddCrypttab;
-                            partman->scanVirtualDevices(true);
-                            tui_partitionUnlocking = false;
-                            tui_unlockDevice = nullptr;
-                            tui_unlockError.clear();
-                        } else {
-                            tui_unlockError = tr("Could not unlock device. Incorrect password?");
-                        }
-                    }
-                } else {
-                    tui_unlockAddCrypttab = !tui_unlockAddCrypttab;
-                }
-            } else if (tui_unlockFocusPass && tui_unlockPassEdit) {
-                tui_unlockPassEdit->handleKey(key);
-            }
-        } else if (tui_partitionEditing && selectedDevice) {
-            // Handle editing navigation first so arrows don't move the row
-            if (tui_partitionEditIsSize) {
-                auto formatSizeValue = [](double value) -> QString {
-                    double rounded = std::round(value * 10.0) / 10.0;
-                    if (std::fabs(rounded - std::round(rounded)) < 0.05) {
-                        return QString::number(static_cast<long long>(std::llround(rounded)));
-                    }
-                    return QString::number(rounded, 'f', 1);
-                };
-
-                if (key == KEY_BACKSPACE || key == 127 || key == 8) {
-                    if (tui_partitionSizeEdit) {
-                        tui_partitionSizeEdit->handleKey(key);
-                    }
-                } else if (key == 'x' || key == 'X') {
-                    if (tui_partitionSizeEdit) {
-                        tui_partitionSizeEdit->setText("MAX");
-                    }
-                } else if (key == 'g' || key == 'G' || key == 'm' || key == 'M') {
-                    const bool toGb = (key == 'g' || key == 'G');
-                    if (tui_partitionSizeEdit) {
-                        QString text = tui_partitionSizeEdit->text().trimmed();
-                        if (!text.compare("MAX"_L1, Qt::CaseInsensitive)) {
-                            tui_partitionSizeUnit = toGb ? SIZE_UNIT_GB : SIZE_UNIT_MB;
-                            return;
-                        }
-                        text = text.replace("MB"_L1, ""_L1, Qt::CaseInsensitive)
-                                   .replace("GB"_L1, ""_L1, Qt::CaseInsensitive)
-                                   .replace(" "_L1, ""_L1)
-                                   .trimmed();
-                        bool ok = false;
-                        double value = text.toDouble(&ok);
-                        if (ok) {
-                            if (toGb && tui_partitionSizeUnit == SIZE_UNIT_MB) {
-                                value = value / 1024.0;
-                            } else if (!toGb && tui_partitionSizeUnit == SIZE_UNIT_GB) {
-                                value = value * 1024.0;
-                            }
-                            tui_partitionSizeUnit = toGb ? SIZE_UNIT_GB : SIZE_UNIT_MB;
-                            tui_partitionSizeEdit->setText(formatSizeValue(value));
-                        } else {
-                            tui_partitionSizeUnit = toGb ? SIZE_UNIT_GB : SIZE_UNIT_MB;
-                        }
-                    }
-                } else if (key == 27) { // ESC
-                    tui_partitionEditing = false;
-                    tui_partitionEditIsSize = false;
-                    if (tui_partitionSizeEdit) {
-                        tui_partitionSizeEdit->setText(tui_partitionSizeOriginal);
-                    }
-                } else if (key == '\n' || key == KEY_ENTER) {
-                    if (!partman || !selectedDevice) {
-                        beep();
-                        tui_partitionEditing = false;
-                        tui_partitionEditIsSize = false;
-                        return;
-                    }
-                    if (tui_partitionSizeEdit) {
-                        QString text = tui_partitionSizeEdit->text().trimmed();
-                        double sizeMb = -1.0;
-                        if (text.compare("MAX"_L1, Qt::CaseInsensitive) == 0) {
-                            sizeMb = 0.0;
-                        } else {
-                            QString work = text;
-                            QChar suffix;
-                            work.replace(" "_L1, ""_L1);
-                            if (work.endsWith("MB"_L1, Qt::CaseInsensitive)) {
-                                suffix = 'M';
-                                work.chop(2);
-                            } else if (work.endsWith("GB"_L1, Qt::CaseInsensitive)) {
-                                suffix = 'G';
-                                work.chop(2);
-                            } else if (!work.isEmpty()) {
-                                suffix = work.at(work.size() - 1);
-                                if (suffix.isLetter()) {
-                                    work.chop(1);
-                                }
-                            }
-                            bool ok = false;
-                            double value = work.toDouble(&ok);
-                            if (ok) {
-                                PartitionSizeUnit unit = tui_partitionSizeUnit;
-                                if (suffix == 'g' || suffix == 'G') unit = SIZE_UNIT_GB;
-                                else if (suffix == 'm' || suffix == 'M') unit = SIZE_UNIT_MB;
-                                sizeMb = (unit == SIZE_UNIT_GB) ? (value * 1024.0) : value;
-                            }
-                        }
-                        if (sizeMb >= 0.0) {
-                            if (!partman->changeBegin(selectedDevice)) {
-                                beep();
-                                return;
-                            }
-                            long long sizeBytes = static_cast<long long>(std::llround(sizeMb)) * MB;
-                            if (sizeMb == 0.0) {
-                                sizeBytes = selectedDevice->driveFreeSpace();
-                            } else {
-                                const long long maxBytes = selectedDevice->driveFreeSpace();
-                                if (sizeBytes > maxBytes) {
-                                    sizeBytes = maxBytes;
-                                }
-                            }
-                            selectedDevice->size = sizeBytes;
-                            partman->changeEnd();
-                            if (partman->index(selectedDevice).isValid()) {
-                                for (PartMan::Iterator it(*partman); PartMan::Device *subvol = *it; it.next()) {
-                                    if (subvol->type == PartMan::Device::SUBVOLUME && subvol->parent() == selectedDevice) {
-                                        subvol->size = selectedDevice->size;
-                                    }
-                                }
-                            }
-                            tui_partitionEditing = false;
-                            tui_partitionEditIsSize = false;
-                            tui_partitionCol = PART_COL_USEFOR;
-                        } else {
-                            beep();
-                        }
-                    }
-                } else if (tui_partitionSizeEdit) {
-                    if ((key >= '0' && key <= '9') || key == '.' || key == ',') {
-                        if (key == ',') {
-                            key = '.';
-                        }
-                        tui_partitionSizeEdit->handleKey(key);
-                    } else {
-                        beep();
-                    }
-                }
-            } else if (tui_partitionEditIsLabel) {
-                if (key == KEY_BACKSPACE || key == 127 || key == 8) {
-                    if (tui_partitionLabelEdit) {
-                        tui_partitionLabelEdit->handleKey(key);
-                    }
-                } else if (key == 27) { // ESC
-                    tui_partitionEditing = false;
-                    tui_partitionEditIsLabel = false;
-                    if (tui_partitionLabelEdit) {
-                        tui_partitionLabelEdit->setText(tui_partitionLabelOriginal);
-                    }
-                } else if (key == '\n' || key == KEY_ENTER) {
-                    if (tui_partitionLabelEdit) {
-                        partman->changeBegin(selectedDevice);
-                        selectedDevice->label = tui_partitionLabelEdit->text().trimmed();
-                        partman->changeEnd();
-                    }
-                    tui_partitionEditing = false;
-                    tui_partitionEditIsLabel = false;
-                } else if (tui_partitionLabelEdit) {
-                    tui_partitionLabelEdit->handleKey(key);
-                }
-            } else {
-                if (key == KEY_UP && tui_partitionEditIndex > 0) {
-                    tui_partitionEditIndex--;
-                } else if (key == KEY_DOWN) {
-                    QStringList options;
-                    if (tui_partitionCol == PART_COL_USEFOR) {
-                        options = selectedDevice->allowedUsesFor();
-                        options.prepend(u"-"_s);
-                    } else {
-                        options = selectedDevice->allowedFormats();
-                    }
-                    if (tui_partitionEditIndex < options.size() - 1) {
-                        tui_partitionEditIndex++;
-                    }
-                } else if (key == KEY_LEFT || key == KEY_RIGHT) {
-                    if (selectedDevice->type != PartMan::Device::DRIVE) {
-                        int nextCol = (key == KEY_LEFT) ? PART_COL_USEFOR : PART_COL_FORMAT;
-                        if (nextCol != tui_partitionCol) {
-                            tui_partitionCol = nextCol;
-                            if (tui_partitionCol == PART_COL_USEFOR) {
-                                QStringList uses = selectedDevice->allowedUsesFor();
-                                uses.prepend(u"-"_s);
-                                if (selectedDevice->usefor.isEmpty()) {
-                                    tui_partitionEditIndex = 0;
-                                } else {
-                                    tui_partitionEditIndex = uses.indexOf(selectedDevice->usefor);
-                                    if (tui_partitionEditIndex < 0) tui_partitionEditIndex = 0;
-                                }
-                            } else if (tui_partitionCol == PART_COL_FORMAT) {
-                                QStringList formats = selectedDevice->allowedFormats();
-                                QString curFmt = selectedDevice->format.isEmpty() ? selectedDevice->curFormat : selectedDevice->format;
-                                tui_partitionEditIndex = formats.indexOf(curFmt);
-                                if (tui_partitionEditIndex < 0) tui_partitionEditIndex = 0;
-                            }
-                        }
-                    }
-                } else if (key == 27) { // ESC
-                    tui_partitionEditing = false;
-                    tui_partitionEditIsLabel = false;
-                    tui_partitionEditIsSize = false;
-                } else if (key == '\n' || key == KEY_ENTER) {
-                    // Apply edit
-                    partman->changeBegin(selectedDevice);
-                    if (tui_partitionCol == PART_COL_USEFOR) {
-                        QStringList uses = selectedDevice->allowedUsesFor();
-                        uses.prepend(u"-"_s);
-                        if (tui_partitionEditIndex < uses.size()) {
-                            if (tui_partitionEditIndex == 0) {
-                                selectedDevice->usefor.clear();
-                            } else {
-                                selectedDevice->usefor = uses[tui_partitionEditIndex];
-                            }
-                        }
-                    } else if (tui_partitionCol == PART_COL_FORMAT) {
-                        QStringList formats = selectedDevice->allowedFormats();
-                        if (tui_partitionEditIndex < formats.size()) {
-                            selectedDevice->format = formats[tui_partitionEditIndex];
-                        }
-                    }
-                    partman->changeEnd();
-                    tui_partitionEditing = false;
-                    tui_partitionEditIsLabel = false;
-                    tui_partitionEditIsSize = false;
-                }
-            }
-        } else if (key == KEY_UP && tui_partitionRow > 0) {
-            tui_partitionRow--;
-            tui_partitionEditing = false;
-            tui_partitionEditIsLabel = false;
-            tui_partitionEditIsSize = false;
-            tui_focusPartitions = 0;
-            if (tui_partitionRow < deviceCount) selectedDevice = devices[tui_partitionRow];
-            if (selectedDevice && selectedDevice->type == PartMan::Device::DRIVE
-                && tui_partitionCol > PART_COL_SIZE && tui_partitionCol < PART_COL_FORMAT) {
-                tui_partitionCol = PART_COL_FORMAT;
-            }
-        } else if (key == KEY_DOWN && tui_partitionRow < deviceCount - 1) {
-            tui_partitionRow++;
-            tui_partitionEditing = false;
-            tui_partitionEditIsLabel = false;
-            tui_partitionEditIsSize = false;
-            tui_focusPartitions = 0;
-            if (tui_partitionRow < deviceCount) selectedDevice = devices[tui_partitionRow];
-            if (selectedDevice && selectedDevice->type == PartMan::Device::DRIVE
-                && tui_partitionCol > PART_COL_SIZE && tui_partitionCol < PART_COL_FORMAT) {
-                tui_partitionCol = PART_COL_FORMAT;
-            }
-        } else if (key == KEY_LEFT) {
-            if (selectedDevice && selectedDevice->type == PartMan::Device::DRIVE) {
-                if (tui_partitionCol >= PART_COL_FORMAT) tui_partitionCol = PART_COL_SIZE;
-            } else if (tui_partitionCol > 0) {
-                tui_partitionCol--;
-            }
-            tui_focusPartitions = 0;
-            tui_partitionEditIsLabel = false;
-            tui_partitionEditIsSize = false;
-        } else if (key == KEY_RIGHT) {
-            if (selectedDevice && selectedDevice->type == PartMan::Device::DRIVE) {
-                if (tui_partitionCol <= PART_COL_SIZE) tui_partitionCol = PART_COL_FORMAT;
-            } else if (tui_partitionCol < PART_COL_FORMAT) {
-                tui_partitionCol++;
-            }
-            tui_focusPartitions = 0;
-            tui_partitionEditIsLabel = false;
-            tui_partitionEditIsSize = false;
-        } else if (key == ' ' && selectedDevice) {
-            // Toggle encrypt for partitions
-            if (selectedDevice->type == PartMan::Device::PARTITION && selectedDevice->canEncrypt()) {
-                partman->changeBegin(selectedDevice);
-                selectedDevice->encrypt = !selectedDevice->encrypt;
-                partman->changeEnd();
-            }
-        } else if ((key == '\n' || key == KEY_ENTER) && selectedDevice) {
-            if (selectedDevice->type != PartMan::Device::DRIVE) {
-                if (!tui_partitionEditing) {
-                    // Start editing - get current options
-                    if (tui_partitionCol == PART_COL_SIZE) {
-                        if (selectedDevice->type == PartMan::Device::PARTITION && !selectedDevice->flags.oldLayout
-                            && tui_partitionSizeEdit) {
-                            tui_partitionEditing = true;
-                            tui_partitionEditIsLabel = false;
-                            tui_partitionEditIsSize = true;
-                            double sizeMb = static_cast<double>(selectedDevice->size) / MB;
-                            auto formatSizeValue = [](double value) -> QString {
-                                double rounded = std::round(value * 10.0) / 10.0;
-                                if (std::fabs(rounded - std::round(rounded)) < 0.05) {
-                                    return QString::number(static_cast<long long>(std::llround(rounded)));
-                                }
-                                return QString::number(rounded, 'f', 1);
-                            };
-                            if (sizeMb >= 1024.0) {
-                                tui_partitionSizeUnit = SIZE_UNIT_GB;
-                                tui_partitionSizeOriginal = formatSizeValue(sizeMb / 1024.0);
-                            } else {
-                                tui_partitionSizeUnit = SIZE_UNIT_MB;
-                                tui_partitionSizeOriginal = formatSizeValue(sizeMb);
-                            }
-                            tui_partitionSizeEdit->setText(tui_partitionSizeOriginal);
-                        }
-                    } else if (tui_partitionCol == PART_COL_LABEL) {
-                        bool editableLabel = (selectedDevice->format != "PRESERVE"_L1 && selectedDevice->format != "DELETE"_L1)
-                            && (selectedDevice->type == PartMan::Device::SUBVOLUME || !selectedDevice->usefor.isEmpty());
-                        if (editableLabel && tui_partitionLabelEdit) {
-                            tui_partitionEditing = true;
-                            tui_partitionEditIsLabel = true;
-                            tui_partitionLabelOriginal = selectedDevice->label;
-                            tui_partitionLabelEdit->setText(selectedDevice->label);
-                        }
-                    } else {
-                        tui_partitionEditing = true;
-                        tui_partitionEditIsLabel = false;
-                        tui_partitionEditIsSize = false;
-                        tui_partitionEditIndex = 0;
-                        if (tui_partitionCol == PART_COL_USEFOR) {
-                            // Use For column - find current index ("-" at index 0 for empty)
-                            QStringList uses = selectedDevice->allowedUsesFor();
-                            uses.prepend(u"-"_s);
-                            if (selectedDevice->usefor.isEmpty()) {
-                                tui_partitionEditIndex = 0;
-                            } else {
-                                tui_partitionEditIndex = uses.indexOf(selectedDevice->usefor);
-                                if (tui_partitionEditIndex < 0) tui_partitionEditIndex = 0;
-                            }
-                        } else if (tui_partitionCol == PART_COL_FORMAT) {
-                            // Format column - find current index
-                            QStringList formats = selectedDevice->allowedFormats();
-                            QString curFmt = selectedDevice->format.isEmpty() ? selectedDevice->curFormat : selectedDevice->format;
-                            tui_partitionEditIndex = formats.indexOf(curFmt);
-                            if (tui_partitionEditIndex < 0) tui_partitionEditIndex = 0;
-                        }
-                    }
-                }
-            } else if (tui_partitionCol == PART_COL_FORMAT
-                && selectedDevice->allowedFormats().size() > 1) {
-                // Edit partition table type for cleared drives
-                tui_partitionEditing = true;
-                tui_partitionEditIsLabel = false;
-                tui_partitionEditIsSize = false;
-                QStringList formats = selectedDevice->allowedFormats();
-                tui_partitionEditIndex = formats.indexOf(selectedDevice->format);
-                if (tui_partitionEditIndex < 0) tui_partitionEditIndex = 0;
-            } else {
-                // For drives, try to proceed to next page
-                gotoAfterPartitionsTui();
-            }
-        } else if (key == 'c' || key == 'C') {
-            // Clear drive
-            if (selectedDevice && selectedDevice->type == PartMan::Device::DRIVE) {
-                gui.treePartitions->setCurrentIndex(partman->index(selectedDevice));
-                gui.pushPartClear->click();
-            }
-        } else if (key == 'a' || key == 'A') {
-            // Add partition
-            if (selectedDevice) {
-                gui.treePartitions->setCurrentIndex(partman->index(selectedDevice));
-                gui.pushPartAdd->click();
-            }
-        } else if (key == 'd' || key == 'D') {
-            // Delete partition
-            if (selectedDevice && selectedDevice->type != PartMan::Device::DRIVE) {
-                if (!partman || !partman->removeDevice(selectedDevice)) {
-                    beep();
-                }
-            } else {
-                beep();
-            }
-        } else if (key == 'n' || key == 'N') {
-            // New btrfs subvolume
-            if (selectedDevice && partman
-                && selectedDevice->isVolume()
-                && selectedDevice->finalFormat() == "btrfs"_L1) {
-                if (partman->newSubvolume(selectedDevice)) {
-                    PartMan::Device *newSel = partman->selectedDevice();
-                    if (newSel) {
-                        devices.clear();
-                        for (PartMan::Iterator it(*partman); PartMan::Device *device = *it; it.next()) {
-                            if (device->type == PartMan::Device::DRIVE ||
-                                device->type == PartMan::Device::PARTITION ||
-                                device->type == PartMan::Device::VIRTUAL ||
-                                device->type == PartMan::Device::SUBVOLUME) {
-                                devices.push_back(device);
-                            }
-                        }
-                        for (int i = 0; i < static_cast<int>(devices.size()); ++i) {
-                            if (devices[i] == newSel) {
-                                tui_partitionRow = i;
-                                break;
-                            }
-                        }
-                        tui_partitionCol = PART_COL_USEFOR;
-                        tui_partitionEditing = false;
-                        tui_partitionEditIsLabel = false;
-                        tui_focusPartitions = 0;
-                    }
-                } else {
-                    beep();
-                }
-            } else {
-                beep();
-            }
-        } else if (key == 's' || key == 'S') {
-            // Scan btrfs subvolumes
-            if (selectedDevice && partman
-                && selectedDevice->isVolume()
-                && selectedDevice->finalFormat() == "btrfs"_L1
-                && !selectedDevice->willFormat()) {
-                if (!partman->scanSubvolumesFor(selectedDevice)) {
-                    beep();
-                }
-            } else {
-                beep();
-            }
-        } else if (key == 'r' || key == 'R') {
-            // Reload
-            partman->scan();
-            tui_partitionRow = 0;
-        } else if (key == 'p' || key == 'P') {
-            // Launch partition manager
-            endwin();
-            int result = system("cfdisk");
-            (void)result;
-            refresh();
-            clear();
-            partman->scan();
-            tui_partitionRow = 0;
-        } else if (key == 'u' || key == 'U') {
-            // Unlock LUKS partition
-            if (selectedDevice
-                && selectedDevice->type == PartMan::Device::PARTITION
-                && selectedDevice->flags.oldLayout
-                && selectedDevice->curFormat == "crypto_LUKS"_L1
-                && !selectedDevice->mapCount) {
-                tui_partitionUnlocking = true;
-                tui_partitionEditing = false;
-                tui_unlockDevice = selectedDevice;
-                tui_unlockAddCrypttab = true;
-                tui_unlockFocusPass = true;
-                tui_unlockError.clear();
-                if (tui_unlockPassEdit) tui_unlockPassEdit->setText(QString());
-            } else {
-                beep();
-            }
-        } else if (key == 'l' || key == 'L') {
-            // Lock LUKS virtual volume
-            if (selectedDevice
-                && selectedDevice->type == PartMan::Device::VIRTUAL
-                && selectedDevice->flags.volCrypto
-                && crypto && partman) {
-                if (!crypto->close(selectedDevice)) {
-                    beep();
-                }
-                partman->scanVirtualDevices(true);
-            } else {
-                beep();
-            }
-        } else if (key == 't' || key == 'T') {
-            // Toggle add-to-crypttab for LUKS partition
-            if (selectedDevice
-                && (selectedDevice->encrypt
-                    || (selectedDevice->flags.oldLayout
-                        && selectedDevice->curFormat == "crypto_LUKS"_L1))) {
-                selectedDevice->addToCrypttab = !selectedDevice->addToCrypttab;
-            } else {
-                beep();
-            }
-        }
-
-    }
-
 }
 
 void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
@@ -3061,202 +1536,7 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
     }
 
     if (auto *form = terminalForm(currentPageIndex)) {
-        form->handleMouse(mouseY, mouseX);
+        form->handleMouse(mouseY, mouseX, mouseState);
         return;
-    }
-    if (currentPageIndex == Step::INSTALLATION) {
-        qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
-        qtui::TCheckBox* dualDrive = nullptr;
-        qtui::TComboBox* comboSystem = nullptr;
-        qtui::TComboBox* comboHome = nullptr;
-        qtui::TSlider* slider = nullptr;
-        qtui::TCheckBox* encryptAuto = nullptr;
-
-        if (tui_radioEntireDrive) {
-            radios[0] = dynamic_cast<qtui::TRadioButton*>(tui_radioEntireDrive->tuiWidget());
-        }
-        if (tui_radioCustomPart) {
-            radios[1] = dynamic_cast<qtui::TRadioButton*>(tui_radioCustomPart->tuiWidget());
-        }
-        if (tui_radioReplace) {
-            radios[2] = dynamic_cast<qtui::TRadioButton*>(tui_radioReplace->tuiWidget());
-        }
-        if (tui_checkDualDrive) {
-            dualDrive = dynamic_cast<qtui::TCheckBox*>(tui_checkDualDrive->tuiWidget());
-        }
-        if (tui_comboDriveSystem) {
-            comboSystem = dynamic_cast<qtui::TComboBox*>(tui_comboDriveSystem->tuiWidget());
-        }
-        if (tui_comboDriveHome) {
-            comboHome = dynamic_cast<qtui::TComboBox*>(tui_comboDriveHome->tuiWidget());
-        }
-        if (tui_sliderPart) {
-            slider = dynamic_cast<qtui::TSlider*>(tui_sliderPart->tuiWidget());
-        }
-        if (tui_checkEncryptAuto) {
-            encryptAuto = dynamic_cast<qtui::TCheckBox*>(tui_checkEncryptAuto->tuiWidget());
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (radios[i] && radios[i]->handleMouse(mouseY, mouseX)) {
-                tui_focusInstallationField = i;
-                if (i == 0) gui.radioEntireDrive->setChecked(true);
-                if (i == 1) gui.radioCustomPart->setChecked(true);
-                if (i == 2) gui.radioReplace->setChecked(true);
-                tui_focusInstallation = i;
-                syncInstallationTuiFromGui();
-                break;
-            }
-        }
-
-        if (dualDrive && dualDrive->handleMouse(mouseY, mouseX)) {
-            tui_focusInstallationField = 3;
-            gui.checkDualDrive->setChecked(dualDrive->isChecked());
-            syncInstallationTuiFromGui();
-        } else if (comboSystem && comboSystem->handleMouse(mouseY, mouseX)) {
-            tui_focusInstallationField = 4;
-            gui.comboDriveSystem->setCurrentIndex(comboSystem->currentIndex());
-        } else if (comboHome && comboHome->handleMouse(mouseY, mouseX)) {
-            tui_focusInstallationField = 5;
-            gui.comboDriveHome->setCurrentIndex(comboHome->currentIndex());
-        } else if (slider && slider->handleMouse(mouseY, mouseX)) {
-            tui_focusInstallationField = 6;
-            gui.spinRoot->setValue(slider->value());
-            syncInstallationTuiFromGui();
-        } else if (encryptAuto && encryptAuto->handleMouse(mouseY, mouseX)) {
-            tui_focusInstallationField = 7;
-            gui.checkEncryptAuto->setChecked(encryptAuto->isChecked());
-        }
-
-        if (radios[0]) radios[0]->setFocus(tui_focusInstallationField == 0);
-        if (radios[1]) radios[1]->setFocus(tui_focusInstallationField == 1);
-        if (radios[2]) radios[2]->setFocus(tui_focusInstallationField == 2);
-        if (dualDrive) dualDrive->setFocus(tui_focusInstallationField == 3);
-        if (comboSystem) comboSystem->setFocus(tui_focusInstallationField == 4);
-        if (comboHome) comboHome->setFocus(tui_focusInstallationField == 5);
-        if (slider) slider->setFocus(tui_focusInstallationField == 6);
-        if (encryptAuto) encryptAuto->setFocus(tui_focusInstallationField == 7);
-    } else if (currentPageIndex == Step::PARTITIONS) {
-        const int startRow = 4;
-        const int maxVisibleRows = 12;
-        const int colSize = 18;
-        const int colUseFor = 30;
-        const int colLabel = 44;
-        const int colFormat = 60;
-        const int colEncrypt = 72;
-
-        std::vector<PartMan::Device*> devices;
-        if (partman) {
-            for (PartMan::Iterator it(*partman); PartMan::Device *device = *it; it.next()) {
-                if (device->type == PartMan::Device::DRIVE ||
-                    device->type == PartMan::Device::PARTITION ||
-                    device->type == PartMan::Device::VIRTUAL ||
-                    device->type == PartMan::Device::SUBVOLUME) {
-                    devices.push_back(device);
-                }
-            }
-        }
-
-        if (tui_partitionEditing && tui_partitionPopupVisible && !tui_partitionEditIsLabel && !tui_partitionEditIsSize) {
-            const int popupWidth = 14;
-            if (mouseY >= tui_partitionPopupRow && mouseY < tui_partitionPopupRow + tui_partitionPopupHeight
-                && mouseX >= tui_partitionPopupCol && mouseX < tui_partitionPopupCol + popupWidth) {
-                int optIdx = tui_partitionPopupScroll + (mouseY - tui_partitionPopupRow);
-                if (optIdx >= 0) {
-                    PartMan::Device *selectedDevice = (tui_partitionRow < static_cast<int>(devices.size()))
-                        ? devices[tui_partitionRow]
-                        : nullptr;
-                    if (selectedDevice) {
-                        QStringList options = (tui_partitionCol == PART_COL_USEFOR)
-                            ? selectedDevice->allowedUsesFor()
-                            : selectedDevice->allowedFormats();
-                        if (optIdx < options.size()) {
-                            tui_partitionEditIndex = optIdx;
-                            partman->changeBegin(selectedDevice);
-                            if (tui_partitionCol == PART_COL_USEFOR) {
-                                selectedDevice->usefor = options[tui_partitionEditIndex];
-                            } else {
-                                selectedDevice->format = options[tui_partitionEditIndex];
-                            }
-                            partman->changeEnd();
-                            tui_partitionEditing = false;
-                            tui_partitionEditIsLabel = false;
-                            tui_partitionEditIsSize = false;
-                        }
-                    }
-                }
-                return;
-            }
-        }
-
-        if (tui_buttonPartitionsApply) {
-            if (tui_buttonPartitionsApply->handleMouse(mouseY, mouseX)) {
-                tui_focusPartitions = 1;
-                tui_buttonPartitionsApply->setFocus(true);
-                return;
-            }
-        }
-
-        if (mouseY >= startRow && mouseY < startRow + maxVisibleRows) {
-            int idx = tui_partitionScroll + (mouseY - startRow);
-            if (idx >= 0 && idx < static_cast<int>(devices.size())) {
-                tui_partitionRow = idx;
-                tui_partitionEditing = false;
-                tui_partitionEditIsLabel = false;
-                tui_partitionEditIsSize = false;
-                tui_focusPartitions = 0;
-                if (mouseX >= colSize && mouseX < colUseFor) {
-                    tui_partitionCol = PART_COL_SIZE;
-                } else if (mouseX >= colUseFor && mouseX < colLabel) {
-                    tui_partitionCol = PART_COL_USEFOR;
-                } else if (mouseX >= colLabel && mouseX < colFormat) {
-                    tui_partitionCol = PART_COL_LABEL;
-                } else if (mouseX >= colFormat && mouseX < colEncrypt) {
-                    tui_partitionCol = PART_COL_FORMAT;
-                }
-
-                if (mouseState & BUTTON1_DOUBLE_CLICKED) {
-                    PartMan::Device *selectedDevice = devices[idx];
-                    if (selectedDevice->type != PartMan::Device::DRIVE) {
-                        if (tui_partitionCol == PART_COL_SIZE) {
-                            if (selectedDevice->type == PartMan::Device::PARTITION && !selectedDevice->flags.oldLayout
-                                && tui_partitionSizeEdit) {
-                                tui_partitionEditing = true;
-                                tui_partitionEditIsLabel = false;
-                                tui_partitionEditIsSize = true;
-                                tui_partitionSizeOriginal = QString::number(selectedDevice->size / MB);
-                                tui_partitionSizeEdit->setText(tui_partitionSizeOriginal);
-                            }
-                        } else if (tui_partitionCol == PART_COL_LABEL) {
-                            bool editableLabel = (selectedDevice->format != "PRESERVE"_L1 && selectedDevice->format != "DELETE"_L1)
-                                && (selectedDevice->type == PartMan::Device::SUBVOLUME || !selectedDevice->usefor.isEmpty());
-                            if (editableLabel && tui_partitionLabelEdit) {
-                                tui_partitionEditing = true;
-                                tui_partitionEditIsLabel = true;
-                                tui_partitionLabelOriginal = selectedDevice->label;
-                                tui_partitionLabelEdit->setText(selectedDevice->label);
-                            }
-                        } else {
-                            tui_partitionEditing = true;
-                            tui_partitionEditIsLabel = false;
-                            tui_partitionEditIsSize = false;
-                            tui_partitionEditIndex = 0;
-                            if (tui_partitionCol == PART_COL_USEFOR) {
-                                QStringList uses = selectedDevice->allowedUsesFor();
-                                tui_partitionEditIndex = uses.indexOf(selectedDevice->usefor);
-                                if (tui_partitionEditIndex < 0) tui_partitionEditIndex = 0;
-                            } else if (tui_partitionCol == PART_COL_FORMAT) {
-                                QStringList formats = selectedDevice->allowedFormats();
-                                QString curFmt = selectedDevice->format.isEmpty() ? selectedDevice->curFormat : selectedDevice->format;
-                                tui_partitionEditIndex = formats.indexOf(curFmt);
-                                if (tui_partitionEditIndex < 0) tui_partitionEditIndex = 0;
-                            }
-                        }
-                    } else {
-                        gotoAfterPartitionsTui();
-                    }
-                }
-            }
-        }
     }
 }

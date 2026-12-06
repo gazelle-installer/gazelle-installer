@@ -116,7 +116,7 @@ void BootMan::buildBootLists() noexcept
 }
 
 // build a grub configuration and install grub
-void BootMan::install(const QStringList &cmdextra)
+void BootMan::install(const QStringList &cmdextra, bool replacementMode)
 {
     proc.log(__PRETTY_FUNCTION__, MProcess::LOG_MARKER);
     MProcess::Section sect(proc, QT_TR_NOOP("GRUB installation failed. You can reboot to"
@@ -172,7 +172,6 @@ void BootMan::install(const QStringList &cmdextra)
     // still installed to the ESP, including the EFI/BOOT fallback path that
     // the firmware boots by itself - only the NVRAM boot entry is skipped.
     bool efivarsAvailable = false;
-    const bool replacementMode = gui.radioReplace->isChecked();
     const bool espRequested = installGrub.value().toBool() && (target.value() == "ESP"_L1);
     const PartMan::Device *espdev = nullptr;
     if (espRequested) {

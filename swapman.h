@@ -20,6 +20,7 @@
 #define SWAPMAN_H
 
 #include <QObject>
+#include <optional>
 #include "ui_meinstall.h"
 #include "ui/formpage.h"
 
@@ -34,6 +35,8 @@ class SwapMan : public QObject
     bool checkZramSwapBox = false;
     ui::FormField swapFile, path, size, reset, hibernate, zram, zramMode, percent, fixedSize;
     ui::FormPage page;
+    std::optional<bool> builderHibernation;
+    bool loading = false;
     bool validLocation = false;
     void setupBounds();
     void updateZram();

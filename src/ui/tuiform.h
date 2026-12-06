@@ -16,15 +16,15 @@ class TuiForm : public QObject
 {
 public:
     TuiForm(const FormPage &page, QObject *parent);
-    void render();
+    virtual void render();
     void handleKey(int key);
-    void handleMouse(int y, int x);
-    bool editingText() const;
+    virtual void handleMouse(int y, int x, int state = 0);
+    virtual bool editingText() const;
     bool popupOpen() const;
     FormError inputError() const;
-    bool handleControlKey(int key);
+    virtual bool handleControlKey(int key);
     void showError(const FormError &error);
-    void leave();
+    virtual void leave();
     void clearError() { message.clear(); }
 
 private:

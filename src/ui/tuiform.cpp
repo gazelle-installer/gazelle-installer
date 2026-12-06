@@ -54,6 +54,9 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
         if (field->activate) {
             const QString shortcut = field->functionKey ? QStringLiteral(" (F%1)").arg(field->functionKey) : QString();
             row.button = new qtui::TPushButton(field->label + shortcut);
+            connect(field, &FormField::labelChanged, row.button, [button = row.button, shortcut](const QString &label) {
+                button->setText(label + shortcut);
+            });
             row.button->setParent(this);
             row.button->show();
             connect(row.button, &qtui::TPushButton::clicked, field, field->activate);
@@ -188,7 +191,9 @@ void TuiForm::render()
         const int errorRow = rows.isEmpty() ? firstRow : firstRow + rows.last().line - scroll + 2;
         mvaddstr(qMin(LINES - 2, errorRow), 2, message.toUtf8().constData());
     } else if ((!terminalHint.isEmpty() || focused >= 0) && LINES - 2 >= firstRow && COLS > 3) {
-        const QString hint = terminalHint.isEmpty()
+        const QString hint = focused >= 0 && rows[focused].field->isNumber() && !rows[focused].field->description.isEmpty()
+            ? rows[focused].field->description.simplified()
+            : terminalHint.isEmpty()
             ? QCoreApplication::translate("TuiForm", "TAB to switch fields, SPACE to toggle, ENTER to continue") : terminalHint;
         mvaddnstr(LINES - 2, 2, hint.toUtf8().constData(), COLS - 3);
     }
@@ -259,7 +264,7 @@ bool TuiForm::handleControlKey(int key)
     }
     for (const Row &row : rows) {
         if (row.enabled() && row.button && ((row.field->functionKey && key == KEY_F(row.field->functionKey))
-            || (!editingText() && !row.field->shortcut.isNull() && key == row.field->shortcut.unicode()))) {
+            || (!editingText() && !row.field->shortcut.isNull() && QChar(key).toLower() == row.field->shortcut.toLower()))) {
             row.button->click();
             return true;
         }
@@ -297,7 +302,7 @@ void TuiForm::handleKey(int key)
     else if (focused >= 0 && rows[focused].check) rows[focused].check->handleKey(key);
 }
 
-void TuiForm::handleMouse(int y, int x)
+void TuiForm::handleMouse(int y, int x, int)
 {
     if (popupOpen()) {
         if (!rows[focused].combo->handleMouse(y, x)) rows[focused].combo->hidePopup();

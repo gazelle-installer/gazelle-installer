@@ -46,6 +46,7 @@ qt_add_executable(minstall
     src/ui/formpage.cpp src/ui/formpage.h
     src/ui/qtform.cpp src/ui/qtform.h
     src/ui/tuiform.cpp src/ui/tuiform.h
+    src/ui/tuipartitions.cpp src/ui/tuipartitions.h
 	oobe.cpp oobe.h
 	partman.cpp partman.h
 	passedit.cpp passedit.h

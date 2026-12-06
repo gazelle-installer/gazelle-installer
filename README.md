@@ -31,25 +31,39 @@ The installer source code is stored in a version control repository that uses br
 
 ### Adding a wizard page
 
-Network, Services, and Existing Home Directory are defined in the OOBE module. To change one, edit its
-`ui::FormPage` and fields in `oobe.cpp`. Both frontends use the field order,
-labels, and values from that definition. Keep existing config keys stable.
+Every wizard page is defined in C++ in its owning module. To change a label,
+field order, default or rule, start with the module below.
 
-To add a shared page:
+| Pages | Module |
+| --- | --- |
+| Splash, Terms, Tips, Installation complete | `MInstall::setupInstallerPages()` |
+| Installation type and automatic layout | `AutoPart` |
+| Replace an existing installation | `Replacer` |
+| Choose partitions and installation confirmation | `PartMan` |
+| Disk encryption | `Crypto` |
+| Boot loader, Swap | `BootMan`, `SwapMan` |
+| Network, Localization, Services, User Accounts, Existing Home Directory | `Oobe` |
 
-1. Define the fields and a `ui::FormPage` in the module that owns the feature.
-   Keep the fields alive for the lifetime of the page. Put defaults, config
-   loading and saving, and any validation in that module.
-2. Add the page to `Wizard::Step` in `wizardsteps.h` at its position in the
-   wizard. Its lowercase identifier becomes its `--test-page` name.
-3. Add an entry to `MInstall::registerPages()` in `minstall.cpp`. An ordinary
-   form needs only `.page`. Network shows how to register a validator, and
-   Services shows entry and exit callbacks for a page with OK/Back semantics.
-   The registry creates the Qt or terminal view and handles input and navigation.
+1. Define the fields and a `ui::FormPage` in the owning module. The order of
+   `page.fields` is the display order. Network in `oobe.cpp` is a small example.
+   Keep the fields alive for the lifetime of the page and preserve existing
+   config keys when editing a page. Put defaults, dependent choices and
+   validation beside the definition.
+2. Add the page at its wizard position in `Wizard::Step` in `wizardsteps.h`.
+   The lowercase identifier becomes its `--test-page` name.
+3. Register the page in `MInstall::registerPages()`. An ordinary form needs
+   only `.page`. Network adds a validator. Services uses entry and exit callbacks
+   to accept or discard edits. The registry builds the appropriate view and
+   handles navigation for both frontends.
 
-To preview Services, run `minstall --pretend --test-page services` in a desktop
-session or add `--tui` for the terminal. From Localization, use **View** in Qt
-or **F2** in the terminal. Back discards edits made on that visit.
+The standard renderers handle text, masked passwords, numbers, checkboxes,
+choices, actions, documents and read-only trees. The partition editor has
+custom Qt and terminal views that edit the same `PartMan` model. Both run the
+same partition checks and display the resulting plan on Confirmation.
+
+Preview a page with `minstall --pretend --test-page network`. Add `--tui`
+for the terminal interface. Use disposable storage for end-to-end installation
+tests.
 
 ### Master branch
 The master branch is for the newest installer. Code in this branch is in a working state, and is for the latest stable MX Linux and antiX Linux release.\

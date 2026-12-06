@@ -37,6 +37,7 @@ public:
     bool isNumber() const { return current.metaType().id() == QMetaType::Int; }
     int minimum = 0, maximum = 0, singleStep = 1;
     QString suffix;
+    bool slider = false;
     void setRange(int low, int high);
     const QString key;
     QString label;
@@ -44,6 +45,7 @@ public:
     const QString placeholder;
     QString group;
     QString description;
+    void setDescription(const QString &text);
     bool enabled = true;
     bool visible = true;
     QString requiredMessage;
@@ -61,6 +63,7 @@ signals:
     void enabledChanged(bool enabled);
     void optionsChanged();
     void rangeChanged();
+    void descriptionChanged(const QString &description);
     void labelChanged(const QString &label);
     void configErrorChanged(bool invalid);
 

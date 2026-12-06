@@ -43,6 +43,13 @@ void FormField::setLabel(const QString &text)
     emit labelChanged(label);
 }
 
+void FormField::setDescription(const QString &text)
+{
+    if (description == text) return;
+    description = text;
+    emit descriptionChanged(description);
+}
+
 int FormField::choiceIndex(const QString &value) const
 {
     for (int i = 0; i < choices.size(); ++i) {

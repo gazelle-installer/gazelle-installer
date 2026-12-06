@@ -18,94 +18,118 @@
  ***************************************************************************/
 
 #include <QApplication>
-#include <QToolTip>
-#include <QFormLayout>
+#include <QCheckBox>
 #include <QDialogButtonBox>
-#include <QMessageBox>
-
-#include "msettings.h"
-#include "mprocess.h"
-#include "core.h"
-#include "swapman.h"
+#include <QFormLayout>
+#include <QLabel>
+#include <QScopedValueRollback>
+#include <algorithm>
 #include "autopart.h"
+#include "core.h"
+#include "mprocess.h"
+#include "msettings.h"
+#include "swapman.h"
+#include "ui/qmessagebox.h"
+#include "ui/qtform.h"
+#include "wizardsteps.h"
 
 using namespace Qt::Literals::StringLiterals;
 
 AutoPart::AutoPart(MProcess &mproc, Core &mcore, PartMan *pman,
     Ui::MeInstall &ui, MIni &appConf, QObject *parent) noexcept
-    : QObject(parent), proc(mproc), core(mcore), gui(ui), partman(pman)
+    : QObject(parent), proc(mproc), core(mcore), gui(ui), partman(pman),
+      mode(u"Target"_s, {}, {
+          {u"Drives"_s, QCoreApplication::translate("MeInstall", "Regular install using the entire disk")},
+          {u"Partitions"_s, QCoreApplication::translate("MeInstall", "Customize the disk layout")},
+          {u"Replace"_s, QCoreApplication::translate("MeInstall", "Replace existing installation") + " ("_L1
+              + QCoreApplication::translate("MInstall", "Experimental", "As In feature is not polished and may not work properly") + ')'}}),
+      dual({}, QCoreApplication::translate("MeInstall", "Dual drive"), false),
+      system(u"System"_s, QCoreApplication::translate("MeInstall", "System drive:"), QString()),
+      home(u"Home"_s, QCoreApplication::translate("MeInstall", "Home drive:"), QString()),
+      encrypt(u"Encrypt"_s, QCoreApplication::translate("MeInstall", "Encrypt"), false),
+      rootPercent(u"RootPortion"_s, tr("Root"), 100, 0, 100, u"%"_s),
+      homePercent({}, tr("Home"), 0, 0, 100, u"%"_s),
+      page{QCoreApplication::translate("MeInstall", "Select type of installation"),
+          {&mode, &dual, &system, &home, &rootPercent, &homePercent, &encrypt}}
 {
-    gui.boxAutoPart->installEventFilter(this);
-    connect(gui.checkDualDrive, &QCheckBox::toggled, this, &AutoPart::checkDualDrive_toggled);
-    connect(gui.comboDriveSystem, QOverload<int>::of(&QComboBox::currentIndexChanged),
-        this, &AutoPart::comboDriveSystem_currentIndexChanged);
-    connect(gui.checkEncryptAuto, &QCheckBox::toggled, this, &AutoPart::checkEncryptAuto_toggled);
-    connect(gui.sliderPart, &QSlider::sliderPressed, this, &AutoPart::sliderPart_sliderPressed);
-    connect(gui.sliderPart, &QSlider::actionTriggered, this, &AutoPart::sliderPart_actionTriggered);
-    connect(gui.sliderPart, &QSlider::valueChanged, this, &AutoPart::sliderPart_valueChanged);
-
-    connect(gui.spinRoot, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value){
-        const int vmax = 100 - percent(minHome, available, true);
-        if (value < gui.sliderPart->value() && value > vmax) value = vmax;
-        gui.spinRoot->setValue(value); // Snap to avoid forbidden values.
-        gui.sliderPart->setSliderPosition(value);
-    });
-    connect(gui.spinHome, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value){
-        const int vmin = percent(minHome, available, true);
-        if (value > (100 - gui.sliderPart->value()) && value < vmin) value = vmin;
-        gui.spinHome->setValue(value); // Snap to avoid forbidden values.
-        gui.sliderPart->setSliderPosition(100-value);
-    });
-
-    strRoot = tr("Root");
-    strHome = tr("Home");
-    strNone = "----"_L1;
-    gui.spinHome->setSpecialValueText(strNone);
+    rootPercent.slider = true;
+    home.dropdown = system.dropdown = true;
+    home.requiredMessage = system.requiredMessage = tr("Cannot find selected drive.");
+    connect(&rootPercent, &ui::FormField::valueChanged, this, [this] { setPercent(rootPercent.value().toInt()); });
+    connect(&homePercent, &ui::FormField::valueChanged, this, [this] { setPercent(100 - homePercent.value().toInt()); });
+    connect(&mode, &ui::FormField::valueChanged, this, &AutoPart::updateEnabled);
+    connect(&dual, &ui::FormField::valueChanged, this, &AutoPart::scan);
+    connect(&system, &ui::FormField::valueChanged, this, &AutoPart::updateDrive);
+    connect(&encrypt, &ui::FormField::valueChanged, this, &AutoPart::updateDrive);
+    page.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Installation Options") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If you are running Mac OS or Windows OS (from Vista onwards), you may have to use that system's software to set up partitions and boot manager before installing.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Dual drive") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If your system has multiple storage drives, this option allows you to have the system files on one drive (the System drive),"
+                " while keeping the data of all users on a separate drive (the Home drive).") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Using the root-home space slider") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The drive can be divided into separate system (root) and user data (home) partitions using the slider.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The <b>root</b> partition will contain the operating system and applications.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "The <b>home</b> partition will contain the data of all users, such as their settings, files, documents, pictures, music, videos, etc.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "Move the slider to the right to increase the space for <b>root</b>. Move it to the left to increase the space for <b>home</b>.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "Move the slider all the way to the right if you want both root and home on the same partition.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "Keeping the home directory in a separate partition improves the reliability of operating system upgrades. It also makes backing up and recovery easier."
+                " This can also improve overall performance by constraining the system files to a defined portion of the drive.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Encryption") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Encryption is possible via LUKS. A password is required.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "A separate unencrypted boot partition is required.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "When encryption is used with autoinstall, the separate boot partition will be automatically created.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Using a custom disk layout") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If you need more control over where %1 is installed to, select \"<b>%2</b>\" and click <b>Next</b>."
+                " On the next page, you will then be able to select and configure the storage devices and"
+                " partitions you need.").arg(appConf.getString(u"Name"_s), mode.choices[1].label) + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Replace existing installation") + "</b><br/>"_L1 + QCoreApplication::translate("MInstall", "Replace existing installation option will attempt to replace an existing installation with the same "
+                "disk configuration as the existing installation.  Home directories are preserved.");
     appConf.setSection(u"Storage"_s);
     installFromRootDevice = appConf.getBoolean(u"InstallFromRootDevice"_s);
     appConf.setSection(u"Swap"_s);
     checkSwapFileBox = appConf.getBoolean(u"CheckSwapFileBox"_s, true);
     appConf.setSection();
-    refresh();
-    // Ensure the displayed auto partition controls are appropriate.
-    checkDualDrive_toggled(gui.checkDualDrive->isChecked());
 }
 
 void AutoPart::manageConfig(MSettings &config) noexcept
 {
-    config.setSection(u"Storage"_s, gui.pageInstallation);
-    config.manageCheckBox(u"Encrypt"_s, gui.checkEncryptAuto);
-    config.manageComboBox(u"System"_s, gui.comboDriveSystem, true);
-    // Determine what the dual drive check box should be (if loading the config).
-    if (!config.isSave()) {
-        const QString &strhome = config.getString(u"Home"_s);
-        gui.checkDualDrive->setChecked(!strhome.isEmpty() && strhome != config.getString(u"System"_s));
-    }
-    // Home drive (dual drive) or root/home partitioning (single drive).
-    if (gui.checkDualDrive->isChecked()) {
-        config.manageComboBox(u"Home"_s, gui.comboDriveHome, true);
+    config.setSection(u"Storage"_s, gui.widgetStack->widget(Wizard::INSTALLATION));
+    if (config.isSave() && replacing()) return;
+    mode.manageConfig(config);
+    if (config.isSave() && !entireDrive()) return;
+    const auto storedHome = config.getString(home.key);
+    if (!config.isSave()) dual.setValue(!storedHome.isEmpty() && storedHome != config.getString(system.key));
+    system.manageConfig(config);
+    encrypt.manageConfig(config);
+    if (dual.value().toBool()) {
+        home.manageConfig(config);
     } else {
-        if (config.isSave()) {
-            config.manageComboBox(u"Home"_s, gui.comboDriveSystem, true);
-            config.setInteger(u"RootPortion"_s, gui.sliderPart->value());
-        } else if (config.contains(u"RootPortion"_s)) {
-            const int portion = config.getInteger(u"RootPortion"_s);
-            gui.sliderPart->setSliderPosition(portion);
-            if (gui.sliderPart->value() != portion) {
-                config.markBadWidget(gui.boxSliderPart);
-            }
-        }
+        if (config.isSave()) config.setString(home.key, system.value().toString());
+        rootPercent.manageConfig(config);
     }
+}
+
+void AutoPart::selectDefaultMode(bool replacementAvailable)
+{
+    mode.choices[0].enabled = !system.choices.isEmpty();
+    mode.choices[2].enabled = replacementAvailable;
+    emit mode.optionsChanged();
+    bool existing = false;
+    for (PartMan::Iterator it(*partman); *it; it.next()) {
+        if ((*it)->isVolume()) { existing = true; break; }
+    }
+    mode.setValue(existing || system.choices.isEmpty() ? u"Partitions"_s : u"Drives"_s);
+    updateEnabled();
 }
 
 void AutoPart::scan() noexcept
 {
-    gui.comboDriveSystem->blockSignals(true);
-    gui.comboDriveHome->blockSignals(true);
-    gui.comboDriveSystem->clear();
-    gui.comboDriveHome->clear();
+    if (scanning) return;
+    QScopedValueRollback guard(scanning, true);
+    QList<ui::FormChoice> systems, homes;
+    QString bestHome;
     long long largestHome = 0;
-    const bool dualDrive = gui.checkDualDrive->isChecked();
+    const bool dualDrive = dual.value().toBool();
     for (PartMan::Iterator it(*partman); PartMan::Device *device = *it; it.next()) {
         if (device->type == PartMan::Device::DRIVE && (!device->flags.bootRoot || installFromRootDevice)) {
             QStringList excludes;
@@ -115,80 +139,66 @@ void AutoPart::scan() noexcept
             }
             const long long minSize = partman->volSpecTotal(u"/"_s, excludes).minimum;
 
-            if ((device->size - sizeHead) >= minSize) {
-                device->addToCombo(gui.comboDriveSystem);
-            }
-            if (device->size >= minHome) {
-                device->addToCombo(gui.comboDriveHome);
-                // Select the largest drive for home that is not already chosen for the system drive.
-                if (dualDrive && device->size > largestHome && device->name != gui.comboDriveSystem->currentData()) {
-                    largestHome = device->size;
-                    gui.comboDriveHome->setCurrentIndex(gui.comboDriveHome->count() - 1);
-                }
-            }
+            const ui::FormChoice choice{device->name, device->friendlyName(), {}, device->selectionIcon(false)};
+            if (device->size - sizeHead >= minSize) systems.append(choice);
+            if (device->size >= minHome) homes.append(choice);
         }
     }
-
-    // Determine if the check box can be changed. If not, check/uncheck according to what is possible.
-    // Block signals so that setChecked() below cannot re-enter scan() and cause infinite recursion.
-    gui.checkDualDrive->blockSignals(true);
-    canChangeDualDrive = true; // This is used by the event filter with boxAutoPart enabled property.
-    if (gui.comboDriveSystem->count() < 1) {
-        gui.checkDualDrive->setChecked(true);
-        canChangeDualDrive = false;
-    } else if (gui.comboDriveHome->count() < 1) {
-        gui.checkDualDrive->setChecked(false);
-        canChangeDualDrive = false;
-    } else if (gui.comboDriveSystem->count() == 1 && gui.comboDriveHome->count() == 1) {
-        gui.checkDualDrive->setChecked(gui.comboDriveHome->itemData(0) != gui.comboDriveSystem->itemData(0));
-        canChangeDualDrive = false;
+    QString selected = system.value().toString();
+    if (std::none_of(systems.begin(), systems.end(), [&selected](const auto &c) { return c.value == selected; }))
+        selected = systems.isEmpty() ? QString() : systems.first().value;
+    system.setOptions(std::move(systems), selected);
+    for (const auto &choice : homes) {
+        auto *device = partman->findByPath("/dev/"_L1 + choice.value);
+        if (device && device->name != selected && device->size > largestHome) {
+            largestHome = device->size;
+            bestHome = device->name;
+        }
     }
-    gui.checkDualDrive->blockSignals(false);
-    // Signals were blocked above, so apply the visibility side effects of checkDualDrive_toggled directly.
-    const bool dualDriveNow = gui.checkDualDrive->isChecked();
-    gui.labelDriveHome->setVisible(dualDriveNow);
-    gui.comboDriveHome->setVisible(dualDriveNow);
-    gui.boxSliderPart->setHidden(dualDriveNow);
-    gui.checkDualDrive->setEnabled(gui.boxAutoPart->isEnabled() && canChangeDualDrive);
-
-    gui.comboDriveHome->blockSignals(false);
-    gui.comboDriveSystem->blockSignals(false);
-    comboDriveSystem_currentIndexChanged();
-    refresh();
+    if (bestHome.isEmpty() && !homes.isEmpty()) bestHome = homes.first().value;
+    home.setOptions(std::move(homes), bestHome);
+    canDual = !system.choices.isEmpty() && !home.choices.isEmpty()
+        && (system.choices.size() > 1 || home.choices.size() > 1);
+    if (!canDual) dual.setValue(!system.choices.isEmpty() && !home.choices.isEmpty() && bestHome != selected);
+    updateDrive();
 }
-void AutoPart::refresh() noexcept
+
+void AutoPart::updateDrive()
 {
-    // Allow the slider labels to fit all possible formatted sizes.
-    const QString &strMB = sizeString(1023*GB) + '\n';
-    const QFontMetrics &fmetrics = gui.labelSliderRoot->fontMetrics();
-    int mwidth = fmetrics.boundingRect(QRect(), Qt::AlignCenter, strMB + strRoot).width();
-    gui.labelSliderRoot->setMinimumWidth(mwidth);
-    mwidth = fmetrics.boundingRect(QRect(), Qt::AlignCenter, strMB + strHome).width();
-    gui.labelSliderHome->setMinimumWidth(mwidth);
-    gui.labelSliderRoot->setText(strNone);
-    gui.labelSliderHome->setText(strNone);
-    // Refresh visual elements.
-    sliderPart_valueChanged(gui.sliderPart->value());
+    auto *drive = selectedDrive(system);
+    canEncrypt = drive && drive->size - layoutHead(drive, true, false) >= partman->volSpecTotal(u"/"_s).minimum;
+    if (!canEncrypt) encrypt.setValue(false);
+    if (drive) setParams(drive, true, encrypted(), true);
+    updateEnabled();
+}
+
+void AutoPart::updateEnabled()
+{
+    const bool active = entireDrive();
+    dual.setEnabled(active && canDual);
+    system.setEnabled(active);
+    home.setEnabled(active && dual.value().toBool());
+    rootPercent.setEnabled(active && !dual.value().toBool());
+    homePercent.setEnabled(rootPercent.enabled);
+    encrypt.setEnabled(active && canEncrypt);
 }
 
 bool AutoPart::validate(bool automatic, const QString &project) const noexcept
 {
-    PartMan::Device *drvsystem = selectedDrive(gui.comboDriveSystem);
-    PartMan::Device *drvhome = selectedDrive(gui.comboDriveHome);
+    PartMan::Device *drvsystem = selectedDrive(system);
+    PartMan::Device *drvhome = dual.value().toBool() ? selectedDrive(home) : drvsystem;
     if (!drvsystem || !drvhome) return false;
     if (!automatic && !core.detectEFI() && drvsystem->size >= 2*TB) {
-        QMessageBox msgbox(gui.boxMain);
-        msgbox.setIcon(QMessageBox::Warning);
-        msgbox.setStandardButtons(QMessageBox::Yes|QMessageBox::No);
-        msgbox.setDefaultButton(QMessageBox::No);
-        msgbox.setText(tr("The selected drive has a capacity of at least 2TB and must be"
-            " formatted using GPT. On some systems, a GPT-formatted disk will not boot.")
-            + '\n' + tr("Are you sure you want to continue?"));
-        if (msgbox.exec() != QMessageBox::Yes) return false;
+        const auto answer = ui::QMessageBox::warning(gui.boxMain, tr("Warning"),
+            tr("The selected drive has a capacity of at least 2TB and must be"
+                " formatted using GPT. On some systems, a GPT-formatted disk will not boot.")
+            + '\n' + tr("Are you sure you want to continue?"),
+            ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No);
+        if (answer != ui::QMessageBox::Yes) return false;
     }
-    if (gui.checkDualDrive->isChecked()) {
+    if (dual.value().toBool()) {
         if (drvhome == drvsystem) {
-            QMessageBox::critical(gui.boxMain, QString(),
+            ui::QMessageBox::critical(gui.boxMain, QString(),
                 tr("The system and home drives cannot be the same for this type of installation."));
             return false;
         }
@@ -226,16 +236,18 @@ void AutoPart::setParams(PartMan::Device *drive, bool swapfile, bool encrypt, bo
     if (snapshot) recHome += addSnapshot; // squashfs + ISO
 
     const int rootMinPercent = percent(minRoot, available, true);
-    gui.spinRoot->setMinimum(rootMinPercent);
-    gui.spinHome->setMaximum(100 - rootMinPercent);
-
-    const QString &tip = tr("Recommended: %1\nMinimum: %2");
-    gui.labelSliderRoot->setToolTip(tip.arg(sizeString(recRoot), sizeString(minRoot))
+    rootPercent.setRange(qBound(0, rootMinPercent, 100), 100);
+    homePercent.setRange(0, 100 - rootPercent.minimum);
+    const QString tip = tr("Recommended: %1\nMinimum: %2");
+    rootPercent.setDescription(tip.arg(sizeString(recRoot), sizeString(minRoot))
         + "\n\n"_L1 + tr("Minimum for hibernation support: %1").arg(sizeString(hiberRoot)));
-    gui.labelSliderHome->setToolTip(tip.arg(sizeString(recHome), sizeString(minHome)));
-    gui.spinRoot->setToolTip(gui.labelSliderRoot->toolTip());
-    gui.spinHome->setToolTip(gui.labelSliderHome->toolTip());
-    gui.sliderPart->triggerAction(QSlider::SliderNoAction); // Snap the slider within range.
+    homePercent.setDescription(tip.arg(sizeString(recHome), sizeString(minHome)));
+    int value = rootPercent.value().toInt();
+    const int recommendedRoot = qBound(0, percent(recRoot, available, true), 100);
+    const int recommendedHome = qBound(0, percent(available - recHome, available, true), 100);
+    if (value < recommendedRoot) value = recommendedRoot;
+    else if (value < 100 && value > recommendedHome) value = recommendedHome;
+    setPercent(value);
 }
 void AutoPart::setPartSize(Part part, long long nbytes) noexcept
 {
@@ -246,46 +258,44 @@ void AutoPart::setPartSize(Part part, long long nbytes) noexcept
         sizeRoot = available - ((nbytes >= minHome) ? nbytes : minHome);
         if (sizeRoot < minRoot) sizeRoot = available;
     }
-    gui.sliderPart->setValue(percent(sizeRoot, available, part==Root));
+    setPercent(percent(sizeRoot, available, part==Root));
 }
 long long AutoPart::partSize(Part part) const noexcept
 {
     return part==Root ? sizeRoot : (available - sizeRoot);
 }
 
-PartMan::Device *AutoPart::selectedDrive(const QComboBox *combo) const noexcept
+PartMan::Device *AutoPart::selectedDrive(const ui::FormField &field) const noexcept
 {
-    return partman->findByPath("/dev/"_L1 + combo->currentData().toString());
+    return partman->findByPath("/dev/"_L1 + field.value().toString());
 }
 
 // Layout Builder
 void AutoPart::builderGUI(PartMan::Device *drive) noexcept
 {
     assert(drive != nullptr);
-    inBuilder = true;
+
     long long swapRec = SwapMan::recommended(false);
     long long swapHiber = SwapMan::recommended(true);
-    // Borrow the partition slider assembly from the disk page.
-    const int oldPos = gui.sliderPart->sliderPosition();
-    QWidget *placeholder = new QWidget;
-    QLayout *playout = gui.boxSliderPart->parentWidget()->layout();
-    playout->replaceWidget(gui.boxSliderPart, placeholder);
-
-    QDialog dialog(gui.treePartitions);
+    const int oldPos = rootPercent.value().toInt();
+    rootPercent.setEnabled(true);
+    homePercent.setEnabled(true);
+    QDialog dialog(gui.boxMain);
     QFormLayout layout(&dialog);
     dialog.setWindowTitle(tr("Layout Builder"));
 
     const QLocale &syslocale = QLocale::system();
     QLabel *labelBase = new QLabel(syslocale.formattedDataSize(
         minRoot, 1, QLocale::DataSizeTraditionalFormat), &dialog);
-    QCheckBox *checkEncrypt = new QCheckBox(gui.checkEncryptAuto->text(), &dialog);
+    QCheckBox *checkEncrypt = new QCheckBox(encrypt.label, &dialog);
     QCheckBox *checkSwapFile = new QCheckBox('+' + syslocale.formattedDataSize(
         swapRec, 1, QLocale::DataSizeTraditionalFormat), &dialog);
     QCheckBox *checkHibernation = new QCheckBox('+' + syslocale.formattedDataSize(
         swapHiber-swapRec, 1, QLocale::DataSizeTraditionalFormat), &dialog);
     checkSnapshot = new QCheckBox('+' + syslocale.formattedDataSize(
         2*minRoot, 1, QLocale::DataSizeTraditionalFormat), &dialog);
-    layout.addRow(gui.boxSliderPart);
+    const ui::FormPage sizes{tr("Partition sizes"), {&rootPercent, &homePercent}};
+    layout.addRow(new ui::QtForm(sizes, &dialog));
     layout.addRow(checkEncrypt);
     layout.addRow(u"Base install size:"_s, labelBase);
     layout.addRow(u"Allow for a swap file of optimal size"_s, checkSwapFile);
@@ -346,31 +356,24 @@ void AutoPart::builderGUI(PartMan::Device *drive) noexcept
 
         emit swapRequested(checkSwapFile->isChecked(), checkHibernation->isChecked());
     }
-    // Return the partition slider assembly back to the disk page.
-    playout->replaceWidget(placeholder, gui.boxSliderPart);
-    comboDriveSystem_currentIndexChanged();
-    gui.sliderPart->setSliderPosition(oldPos);
-    delete placeholder;
-
-    qApp->processEvents(); // Process residual signals.
-    // Reset pointers to original controls.
     checkSnapshot = nullptr;
-    inBuilder = false;
+    updateDrive();
+    setPercent(oldPos);
 }
 
 bool AutoPart::buildLayout() noexcept
 {
     partman->scan();
-    const bool crypto = gui.checkEncryptAuto->isChecked();
-    PartMan::Device *drvroot = selectedDrive(gui.comboDriveSystem);
-    PartMan::Device *drvhome = selectedDrive(gui.comboDriveHome);
-    if (!drvroot || !drvhome) return false;
+    const bool crypto = encrypted();
+    PartMan::Device *drvroot = selectedDrive(system);
+    PartMan::Device *drvhome = dual.value().toBool() ? selectedDrive(home) : drvroot;
+    if (!drvroot || !drvhome || (dual.value().toBool() && drvroot == drvhome)) return false;
 
     drvroot->clear();
 
     long long rootSize = drvroot->size - layoutHead(drvroot, crypto, true);
     long long homeSize = drvhome->size - PARTMAN_SAFETY;
-    if (gui.checkDualDrive->isChecked()) {
+    if (dual.value().toBool()) {
         drvhome->clear();
     } else {
         drvhome = drvroot;
@@ -429,123 +432,25 @@ QString AutoPart::sizeString(long long size) noexcept
     return strout;
 }
 
-// Event filter for dual drive checkbox
-bool AutoPart::eventFilter(QObject *watched, QEvent *event) noexcept
+void AutoPart::setPercent(int value)
 {
-    if (event->type() == QEvent::EnabledChange) {
-        gui.checkDualDrive->setEnabled(gui.boxAutoPart->isEnabled() && canChangeDualDrive);
+    value = qBound(rootPercent.minimum, value, 100);
+    const int maxSplit = 100 - qBound(0, percent(minHome, available, true), 100);
+    if (value > maxSplit && value < 100) {
+        value = previousPercent > value && maxSplit >= rootPercent.minimum ? maxSplit : 100;
     }
-    return QObject::eventFilter(watched, event);
-}
-
-// Slots
-
-void AutoPart::checkDualDrive_toggled(bool checked) noexcept
-{
-    gui.labelDriveHome->setVisible(checked);
-    gui.comboDriveHome->setVisible(checked);
-    gui.boxSliderPart->setHidden(checked);
-    scan();
-}
-void AutoPart::comboDriveSystem_currentIndexChanged() noexcept
-{
-    PartMan::Device *drive = selectedDrive(gui.comboDriveSystem);
-    if (!drive) return;
-
-    // Is encryption possible?
-    if ((drive->size - layoutHead(drive, true, false)) >= minRoot) {
-        gui.checkEncryptAuto->setEnabled(true);
-    } else {
-        gui.checkEncryptAuto->setEnabled(false);
-        gui.checkEncryptAuto->setChecked(false);
-    }
-
-    // Refresh encrypt/hibernate capabilities and cascade to set parameters.
-    checkEncryptAuto_toggled(gui.checkEncryptAuto->isChecked());
-}
-void AutoPart::checkEncryptAuto_toggled(bool checked) noexcept
-{
-    PartMan::Device *drive = selectedDrive(gui.comboDriveSystem);
-    if (!drive) return;
-
-    setParams(drive, true, checked, true);
-}
-
-void AutoPart::sliderPart_sliderPressed() noexcept
-{
-    QString tipText(tr("%1% root\n%2% home"));
-    const int val = gui.sliderPart->value();
-    if (val==100) tipText = tr("Combined root and home");
-    else if (val<1) tipText = tipText.arg(">0", "<100");
-    else tipText = tipText.arg(val).arg(100-val);
-    gui.sliderPart->setToolTip(tipText);
-    if (gui.sliderPart->isSliderDown()) {
-        QToolTip::showText(QCursor::pos(), tipText, gui.sliderPart);
-    }
-}
-
-void AutoPart::sliderPart_actionTriggered(int action) noexcept
-{
-    int pos = gui.sliderPart->sliderPosition();
-    const int oldPos = pos;
-    if (action == QSlider::SliderPageStepAdd || action == QSlider::SliderPageStepSub
-        || action == QSlider::SliderNoAction) {
-        const int rpmin = percent(recRoot, available, true); // Recommended root portion.
-        const int rphiber = percent(hiberRoot, available, true); // Recommended root portion for hibernation support.
-        const int rpmax = percent(available-recHome, available, true); // Recommended minimum home portion.
-        if (pos < rpmin) pos = rpmin;
-        else if (pos < rphiber) {
-            if (action == QSlider::SliderPageStepAdd) pos = rphiber;
-        } else if (pos > rpmax) {
-            if (action == QSlider::SliderPageStepAdd) pos = 100;
-            else if (pos < 100) pos = rpmax;
-        }
-    } else {
-        const int min = percent(minRoot, available, true);
-        const int max = 100 - percent(minHome, available, true);
-        if (pos < min) pos = min;
-        else if (pos > max) pos = 100;
-    }
-    if (pos != oldPos) {
-        qApp->beep();
-        gui.sliderPart->setSliderPosition(pos);
-        pos = gui.sliderPart->sliderPosition(); // Now snapped to valid range
-    }
-    // Always refresh if this is a programmatic purposeful action.
-    if (action == QSlider::SliderNoAction && pos == gui.sliderPart->value()) {
-        sliderPart_valueChanged(pos);
-    }
-}
-void AutoPart::sliderPart_valueChanged(int value) noexcept
-{
+    previousPercent = value;
     sizeRoot = portion(available, value, MB);
-    QString valstr = sizeString(sizeRoot);
-    gui.labelSliderRoot->setText(valstr + '\n' + strRoot);
-
-    gui.spinRoot->setValue(value);
-    gui.spinHome->setValue(100-value);
-
-    QPalette palRoot = QApplication::palette();
-    QPalette palHome = QApplication::palette();
-
-    if (sizeRoot < recRoot) {
-        palRoot.setColor(QPalette::WindowText, Qt::red);
-    } else if (sizeRoot < hiberRoot) {
-        palRoot.setColor(QPalette::WindowText, Qt::blue);
-    }
     const long long newHome = available - sizeRoot;
-    if (newHome == 0) {
-        valstr = strNone;
-        if (sizeRoot < (recRoot+recHome)) palRoot.setColor(QPalette::WindowText, Qt::red);
-    } else {
-        valstr = sizeString(newHome);
-        valstr += '\n' + strHome;
-        if (newHome < recHome) palHome.setColor(QPalette::WindowText, Qt::red);
-    }
-    gui.labelSliderHome->setText(valstr);
-    gui.labelSliderRoot->setPalette(palRoot);
-    gui.labelSliderHome->setPalette(palHome);
-    sliderPart_sliderPressed(); // For the tool tip.
+    QString rootLabel = tr("Root") + " ("_L1 + sizeString(sizeRoot) + ')';
+    if (sizeRoot < recRoot || (!newHome && sizeRoot < recRoot + recHome)) rootLabel += " — "_L1 + tr("Below recommended size");
+    else if (sizeRoot < hiberRoot) rootLabel += " — "_L1 + tr("Below hibernation size");
+    rootPercent.setLabel(rootLabel);
+    QString homeLabel = tr("Home") + " ("_L1 + sizeString(newHome) + ')';
+    if (newHome && newHome < recHome) homeLabel += " — "_L1 + tr("Below recommended size");
+    homePercent.setLabel(homeLabel);
+    rootPercent.setValue(value);
+    homePercent.setValue(100 - value);
 
     // Unselect features that won't fit with the current configuration.
     const QStringList vols(sizeRoot < available ? "/home" : "/");

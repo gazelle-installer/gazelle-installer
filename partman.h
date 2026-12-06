@@ -41,6 +41,9 @@
 #define PARTMAN_SAFETY (2*MB) // 1MB at start + Compensate for rounding errors.
 #define PARTMAN_MAX_PARTS 128 // Maximum number of partitions Linux supports.
 
+class MTreeView;
+class QToolButton;
+
 class PartMan : public QAbstractItemModel
 {
     Q_OBJECT
@@ -102,6 +105,12 @@ public:
     bool validate(bool automatic, const QString &replacement = {}) noexcept;
     const ui::FormPage &confirmationPage() const { return confirmation; }
     QStandardItemModel plan;
+    const ui::FormPage &partitionPage() const { return partitions; }
+    QWidget *createPartitionEditor(QWidget *parent);
+    std::vector<Device *> editableDevices() const;
+    bool canAdd(const Device *device) const;
+    void clearDrive(Device *device);
+    Device *addDevice(Device *device);
     bool checkTargetDrivesOK() const;
     int countPrepSteps() noexcept;
     void prepStorage();
@@ -121,7 +130,9 @@ public:
     static QString joinName(const QString &drive, int partnum) noexcept;
 
 private:
-    ui::FormPage confirmation{};
+    ui::FormPage confirmation{}, partitions{};
+    MTreeView *tree = nullptr;
+    QToolButton *clearButton = nullptr, *addButton = nullptr, *removeButton = nullptr;
     friend class Device;
     friend class Iterator;
     class MProcess &proc;
@@ -155,7 +166,6 @@ private:
     // Model View Controller
     class ItemDelegate;
     QVariant data(const QModelIndex &index, int role) const noexcept override;
-    bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) noexcept override;
     Qt::ItemFlags flags(const QModelIndex &index) const noexcept override;
     QVariant headerData(int section, Qt::Orientation orientation,
         int role = Qt::DisplayRole) const noexcept override;
@@ -165,9 +175,10 @@ private:
     int rowCount(const QModelIndex &parent = QModelIndex()) const noexcept override;
     inline int columnCount(const QModelIndex &) const noexcept override { return TREE_COLUMNS; }
 public:
+    bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) noexcept override;
     QModelIndex index(Device *device) const noexcept;
     bool removeDevice(Device *device) noexcept;
-    bool newSubvolume(Device *device) noexcept;
+    Device *newSubvolume(Device *device) noexcept;
     bool scanSubvolumesFor(Device *device) noexcept;
     Device *selectedDevice() const noexcept;
     bool changeBegin(Device *device) noexcept;
@@ -255,7 +266,6 @@ public:
     /* Convenience */
     QString friendlyName(bool mappedFormat = false) const noexcept;
     QString selectionIcon(bool warnNasty) const;
-    void addToCombo(QComboBox *combo, bool warnNasty = false) const noexcept;
 
 private:
     friend class PartMan;

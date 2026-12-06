@@ -37,10 +37,14 @@ public:
     void clean() noexcept;
     const ui::FormPage &replacePage() const { return page; }
     void enterPage();
+    bool scanning() const { return inScan; }
+    bool available() const { return canReplace; }
     bool preparePartMan() noexcept;
     class PartMan::Device *resolveDevSource(const QString &source) const noexcept;
     bool openEncrypted(class RootBase &base) noexcept;
     void closeEncrypted(class RootBase &base) noexcept;
+signals:
+    void scanningChanged(bool busy);
 private:
     ui::FormField installation, scanAction;
     ui::FormPage page;
@@ -49,6 +53,8 @@ private:
     class PartMan *partman;
     class Ui::MeInstall &gui;
     class Crypto &crypto;
+    bool inScan = false;
+    bool canReplace = false;
     bool installFromRootDevice = false;
     QByteArray cryptoPass;
     bool saveInstallInfo(const QString &scratchpath, class PartMan::Device *device) noexcept;
@@ -82,7 +88,8 @@ public:
     };
     std::vector<struct MountEntry> mounts;
     std::vector<struct CryptEntry> crypts;
-    QString deviceLabel, release;
+    QString deviceLabel, driveHint, release;
+    bool encrypted = false;
     bool homeSeparate = false;
     bool ok = false;
     RootBase(const QString &scratchpath) noexcept;

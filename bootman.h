@@ -48,7 +48,7 @@ public:
     void manageConfig(class MSettings &config) noexcept;
     const ui::FormPage &bootPage() const { return page; }
     void buildBootLists() noexcept;
-    void install(const QStringList &cmdextra = {});
+    void install(const QStringList &cmdextra, bool replacementMode);
 };
 
 #endif // BOOTMAN_H
