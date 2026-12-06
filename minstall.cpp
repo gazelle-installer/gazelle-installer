@@ -501,9 +501,10 @@ void MInstall::registerPages()
                     ui::QMessageBox::critical(this, tr("Error"), tr("Cannot find selected drive."));
                     return Step::CONFIRM;
                 }
-                if (!autopart->entireDrive() && !autopart->replacing()) advanced = true;
+                const bool customLayout = !autopart->entireDrive() && !autopart->replacing();
+                if (customLayout) advanced = true;
                 bootman->buildBootLists();
-                swapman->setupDefaults();
+                swapman->setupDefaults(customLayout);
                 loadConfig(2);
                 if (bootman->bootPage().inputError().field || MSettings::isBadWidget(gui.widgetStack->widget(Step::BOOT))) advanced = true;
                 return advanced || ui::Context::isTUI() ? Step::BOOT : Step::SWAP;
@@ -517,7 +518,7 @@ void MInstall::registerPages()
             if (next > Step::TIPS && phase != PH_FINISHED) return Step::TIPS;
             if (next < Step::TIPS) {
                 if (oem) return Step::SWAP;
-                if (!haveOldHome) return !pretend && oobe->haveSnapshotUserAccounts ? Step::LOCALIZATION : Step::USER;
+                if (!haveOldHome) return oobe->haveSnapshotUserAccounts ? Step::LOCALIZATION : Step::USER;
             }
             return next;
         }}},
@@ -548,7 +549,7 @@ void MInstall::registerPages()
         {Step::LOCALIZATION, {
             .page = &oobe->localizationPage(),
             .onLeave = [this](int next) -> int {
-                if (next > Step::LOCALIZATION && !pretend && oobe->haveSnapshotUserAccounts) return Step::TIPS;
+                if (next > Step::LOCALIZATION && oobe->haveSnapshotUserAccounts) return Step::TIPS;
                 return next;
             }
         }},
@@ -566,7 +567,7 @@ void MInstall::registerPages()
         {Step::OLDHOME, {
             .page = &oobe->oldHomePage(),
             .onLeave = [this](int next) -> int {
-                if (next < Step::OLDHOME && !pretend && oobe->haveSnapshotUserAccounts) return Step::LOCALIZATION;
+                if (next < Step::OLDHOME && oobe->haveSnapshotUserAccounts) return Step::LOCALIZATION;
                 return next;
             }
         }}
@@ -690,7 +691,7 @@ void MInstall::startup()
 
     setupkeyboardbutton();
 
-    oobe = new Oobe(proc, core, gui, appConf, oem, modeOOBE, this);
+    oobe = new Oobe(proc, core, gui, appConf, oem, modeOOBE, pretend, this);
     connect(oobe, &Oobe::servicesRequested, this, [this] { gotoPage(Step::SERVICES); });
     registerPages();
 

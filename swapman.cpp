@@ -103,16 +103,16 @@ void SwapMan::selectSwapFile(bool enabled, bool hibernation)
     builderHibernation = enabled && hibernation;
 }
 
-void SwapMan::setupDefaults() noexcept
+void SwapMan::setupDefaults(bool customLayout) noexcept
 {
     const bool noSwap = !partman.findByMount(u"swap"_s);
     swapFile.setValue(checkSwapFileBox && noSwap);
     zram.setValue(zram.enabled && checkZramSwapBox && noSwap);
     setupBounds();
-    if (builderHibernation) {
+    if (customLayout && builderHibernation) {
         hibernate.setValue(hibernate.enabled && *builderHibernation);
-        builderHibernation.reset();
     }
+    builderHibernation.reset();
     sizeResetClicked();
 }
 

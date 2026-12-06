@@ -43,7 +43,7 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool oem, bool modeOOBE, QObject *parent)
+Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool oem, bool modeOOBE, bool pretend, QObject *parent)
     : QObject(parent), proc(mproc), core(mcore), gui(ui),
     computerName(u"ComputerName"_s, QCoreApplication::translate("MeInstall", "Computer name:"), QString(),
         QCoreApplication::translate("MInstall", "Enter computer name")),
@@ -193,7 +193,7 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
 
     if (online) {
         saveDesktop.visible = false;
-    } else {
+    } else if (!pretend) {
         // Detect snapshot-backup account(s)
         // test if there's another user other than demo in /home,
         // indicating a possible snapshot or complicated live-usb

@@ -50,7 +50,7 @@ public:
     SwapMan(class MProcess &mproc, class Core &mcore, class PartMan &pman,
         Ui::MeInstall &ui, class MIni &appConf, QObject *parent = nullptr) noexcept;
     void manageConfig(class MSettings &config) noexcept;
-    void setupDefaults() noexcept;
+    void setupDefaults(bool customLayout = false) noexcept;
     const ui::FormPage &swapPage() const { return page; }
     void selectSwapFile(bool enabled, bool hibernation);
     void install(QStringList &cmdboot_out);

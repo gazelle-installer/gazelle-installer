@@ -33,7 +33,7 @@ class Oobe : public QObject
 public:
     bool haveSnapshotUserAccounts = false;
     Oobe(class MProcess &mproc, class Core &mcore, Ui::MeInstall &ui,
-        class MIni &appConf, bool oem, bool modeOOBE, QObject *parent = nullptr);
+        class MIni &appConf, bool oem, bool modeOOBE, bool pretend, QObject *parent = nullptr);
     void manageConfig(class MSettings &config) noexcept;
     void enable() const;
     void process() const;

@@ -163,10 +163,18 @@ void AutoPart::scan() noexcept
     updateDrive();
 }
 
+bool AutoPart::encryptionFits(PartMan::Device *drive)
+{
+    QStringList separateVolumes;
+    const auto reserved = layoutHead(drive, true, false, &separateVolumes);
+    separateVolumes.append(u"/home"_s);
+    return drive->size - reserved >= partman->volSpecTotal(u"/"_s, separateVolumes).minimum;
+}
+
 void AutoPart::updateDrive()
 {
     auto *drive = selectedDrive(system);
-    canEncrypt = drive && drive->size - layoutHead(drive, true, false) >= partman->volSpecTotal(u"/"_s).minimum;
+    canEncrypt = drive && encryptionFits(drive);
     if (!canEncrypt) encrypt.setValue(false);
     if (drive) setParams(drive, true, encrypted(), true);
     updateEnabled();
@@ -221,7 +229,7 @@ void AutoPart::setParams(PartMan::Device *drive, bool swapfile, bool encrypt, bo
     available = drive->size - layoutHead(drive, encrypt, false, &volumes);
     volumes.append(u"/home"_s);
     const PartMan::VolumeSpec &vspecRoot = partman->volSpecTotal(u"/"_s, volumes);
-    if (available <= vspecRoot.minimum) return;
+    if (available <= 0 || available < vspecRoot.minimum) return;
     minRoot = vspecRoot.minimum;
     hiberRoot = recRoot = vspecRoot.preferred;
     addSnapshot = 2 * vspecRoot.image;
@@ -303,12 +311,7 @@ void AutoPart::builderGUI(PartMan::Device *drive) noexcept
     layout.addRow(u"Allow for one standard snapshot"_s, checkSnapshot);
 
     // Is encryption possible?
-    if ((drive->size - layoutHead(drive, true, false)) >= minRoot) {
-        checkEncrypt->setEnabled(true);
-    } else {
-        checkEncrypt->setEnabled(false);
-        checkEncrypt->setChecked(false);
-    }
+    checkEncrypt->setEnabled(encryptionFits(drive));
 
     auto updateUI = [&](QCheckBox *check) {
         available = drive->size - layoutHead(drive, checkEncrypt->isChecked(), false);
@@ -403,7 +406,7 @@ long long AutoPart::layoutHead(PartMan::Device *drive, bool crypto,
     if (core.detectEFI()) {
         const long long size = partman->volSpecs[u"ESP"_s].preferred;
         if (addToTree) drive->addPart(size, u"ESP"_s, crypto);
-        if (volList) volList->append(u"ESP"_s);
+        if (volList) volList->append(u"/boot/efi"_s);
         total += size;
     } else if (drive->format == "GPT"_L1) {
         if (addToTree) drive->addPart(1*MB, u"BIOS-GRUB"_s, crypto);

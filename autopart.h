@@ -39,6 +39,7 @@ class AutoPart : public QObject
     int previousPercent = 100;
     void updateEnabled();
     void updateDrive();
+    bool encryptionFits(PartMan::Device *drive);
     void setPercent(int value);
     long long available = 0;
     long long minRoot = 0, recRoot = 0, hiberRoot = 0, sizeRoot = 0;
