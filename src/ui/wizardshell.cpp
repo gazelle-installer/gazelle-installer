@@ -1,5 +1,6 @@
 #include "wizardshell.h"
 #include <QMessageBox>
+#include "qmessagebox.h"
 #include "qtshell.h"
 #include "tuishell.h"
 #include "context.h"
@@ -49,11 +50,17 @@ void WizardShell::installPage(int step, const ui::FormPage &page, const QtFactor
 
 bool WizardShell::confirmFirmwareMismatch()
 {
-    QMessageBox msgbox(&wizard);
-    msgbox.setText(MInstall::tr("You are running 32-bit OS started in 64-bit UEFI mode."));
-    msgbox.setInformativeText(MInstall::tr("The system will not be able to boot unless you"
+    const QString text = MInstall::tr("You are running 32-bit OS started in 64-bit UEFI mode.");
+    const QString details = MInstall::tr("The system will not be able to boot unless you"
         " restart the system in Legacy Boot (or similar mode) before proceeding.")
-        + "\n\n"_L1 + MInstall::tr("Do you want to continue the installation?"));
+        + "\n\n"_L1 + MInstall::tr("Do you want to continue the installation?");
+    if (!graphical())
+        return ui::QMessageBox::warning(dialogParent(), MInstall::tr("Warning"), text + '\n' + details,
+            ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) == ui::QMessageBox::Yes;
+
+    QMessageBox msgbox(&wizard);
+    msgbox.setText(text);
+    msgbox.setInformativeText(details);
     msgbox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgbox.setDefaultButton(QMessageBox::No);
     return msgbox.exec() == QMessageBox::Yes;
@@ -61,10 +68,16 @@ bool WizardShell::confirmFirmwareMismatch()
 
 bool WizardShell::confirmAbort()
 {
+    const QString text = MInstall::tr("The installation and configuration is incomplete.");
+    const QString question = MInstall::tr("Do you really want to stop now?");
+    if (!graphical())
+        return ui::QMessageBox::warning(dialogParent(), MInstall::tr("Warning"), text + "\n\n"_L1 + question,
+            ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) == ui::QMessageBox::Yes;
+
     QMessageBox msgbox(&wizard);
     msgbox.setIcon(QMessageBox::Warning);
-    msgbox.setText(MInstall::tr("The installation and configuration is incomplete."));
-    msgbox.setInformativeText(MInstall::tr("Do you really want to stop now?"));
+    msgbox.setText(text);
+    msgbox.setInformativeText(question);
     msgbox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgbox.setDefaultButton(QMessageBox::No);
     return msgbox.exec() != QMessageBox::No;

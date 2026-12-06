@@ -369,7 +369,8 @@ void MInstall::startup()
         // Check for a bad combination, like 32-bit ISO and 64-bit UEFI.
         if (core.detectEFI(true)==64 && core.detectArch()=="i686"_L1) {
             if (!shell->confirmFirmwareMismatch()) {
-                exit(EXIT_FAILURE);
+                shell->exitWizard(EXIT_FAILURE);
+                return;
             }
         }
 

@@ -451,6 +451,21 @@ static void checkCountdownCancel(MInstall &window, bool tui)
     if (window.frontend().confirmRebootCountdown()) qFatal("Cancelled restart was accepted");
 }
 
+static void checkTerminalConfirmations(WizardShell &shell)
+{
+    // A native Qt dialog would enter a nested event loop and hang under the offscreen plugin.
+    QObject guard;
+    QTimer::singleShot(0, &guard, [] { qFatal("Terminal confirmation opened a Qt event loop"); });
+    for (auto confirm : {&WizardShell::confirmFirmwareMismatch, &WizardShell::confirmAbort}) {
+        for (int key : {'\n', '\x1b'}) {
+            if (ungetch(key) == ERR || (shell.*confirm)()) qFatal("Terminal confirmation did not default to No");
+        }
+        // ungetch is a stack. Tab selects Yes, then Enter confirms it.
+        if (ungetch('\n') == ERR || ungetch('\t') == ERR || !(shell.*confirm)())
+            qFatal("Terminal confirmation did not accept Yes");
+    }
+}
+
 static void checkQtLiveNext(MInstall &window)
 {
     window.gotoPage(Step::SWAP); // Back from Network.
@@ -662,7 +677,10 @@ int main(int argc, char **argv)
         const Step start = mode == "oobe" ? Step::TERMS : Step::SWAP;
         expect(start);
         if (mode == "regular") checkCountdownCancel(window, tui);
-        if (tui && mode == "regular") checkPendingSwapSize(window);
+        if (tui && mode == "regular") {
+            checkTerminalConfirmations(window.frontend());
+            checkPendingSwapSize(window);
+        }
         QObject::connect(stack, &QStackedWidget::currentChanged, &window, [&](int page) { visited << page; });
         if (tui && mode == "oem") checkTerminalProgress(window, *terminalShell, keys[1]);
         else next();
