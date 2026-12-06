@@ -124,16 +124,8 @@ private:
     class BootMan *bootman = nullptr;
     class SwapMan *swapman = nullptr;
 
-    // TUI wrapper widgets for pageEnd
-    class ui::QCheckBox *tui_checkExitReboot = nullptr;
-    class ui::QLabel *tui_textReminders = nullptr;
     
-    // TUI wrapper widgets for pageTerms
-    class ui::QLabel *tui_textCopyright = nullptr;
-    class ui::QLabel *tui_keyboardInfo = nullptr;
     
-    // TUI wrapper widgets for pageSplash
-    class ui::QLabel *tui_labelSplash = nullptr;
 
     // TUI wrapper widgets for pageInstallation
     class ui::QRadioButton *tui_radioEntireDrive = nullptr;
@@ -153,10 +145,6 @@ private:
     class ui::QLabel *tui_labelConfirmTitle = nullptr;
     class ui::QLabel *tui_labelConfirmInfo = nullptr;
 
-    // TUI wrapper widgets for pageTips
-    class ui::QLabel *tui_labelTipsTitle = nullptr;
-    class ui::QLabel *tui_labelTipsInfo = nullptr;
-    class ui::QCheckBox *tui_checkTipsReboot = nullptr;
 
     struct RegisteredForm {
         const ui::FormPage *page;
@@ -167,6 +155,15 @@ private:
         ui::TuiForm *tui = nullptr;
     };
     QMap<int, RegisteredForm> forms;
+    ui::FormField splashText{{}, {}, QString()};
+    ui::FormField termsText{{}, {}, QString()};
+    ui::FormField keyboardAction{{}, QCoreApplication::translate("MeInstall", "Change Keyboard Settings"), QString()};
+    ui::FormField tipText{{}, {}, QString()};
+    ui::FormField restart{QStringLiteral("Restart"), tr("Automatically restart when the installation is done"), false};
+    ui::FormField reminders{{}, {}, QString()};
+    ui::FormPage splashPage{}, termsPage{}, tipsPage{}, endPage{};
+    void setupInstallerPages();
+    void installForm(int step, RegisteredForm &form);
     void registerPages();
     ui::TuiForm *terminalForm(int step) const;
 
@@ -264,7 +261,7 @@ private:
     bool haveOldHome = false;
 
     void startup();
-    void splashSetThrobber(bool active) noexcept;
+    void renderProgressBar() noexcept;
     void progressUpdate(int value) noexcept;
     void setupkeyboardbutton() noexcept;
     void runKeyboardSetup() noexcept;
@@ -282,24 +279,16 @@ private:
     bool eventFilter(QObject *watched, QEvent *event) noexcept;
 
     // TUI functions
-    void setupPageEndTUI() noexcept;
-    void setupPageTermsTUI() noexcept;
-    void setupPageSplashTUI() noexcept;
     void setupPageInstallationTUI() noexcept;
     void setupPageConfirmTUI() noexcept;
-    void setupPageTipsTUI() noexcept;
     void setupPageBootTUI() noexcept;
     void setupPageReplaceTUI() noexcept;
     void setupPagePartitionsTUI() noexcept;
     void setupPageSwapTUI() noexcept;
     void syncInstallationTuiFromGui() noexcept;
     void syncSwapTuiFromGui() noexcept;
-    void renderPageEnd() noexcept;
-    void renderPageTerms() noexcept;
-    void renderPageSplash() noexcept;
     void renderPageInstallation() noexcept;
     void renderPageConfirm() noexcept;
-    void renderPageTips() noexcept;
     void renderPageBoot() noexcept;
     void renderPageReplace() noexcept;
     void renderPagePartitions() noexcept;

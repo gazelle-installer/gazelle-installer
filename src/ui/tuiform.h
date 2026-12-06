@@ -46,6 +46,11 @@ private:
     QList<Row> rows;
     int focused = -1;
     QString message;
+    QString documentText;
+    QString terminalHint;
+    int documentOffset = 0;
+    int documentLimit = 0;
+    void renderDocument(int top, int bottom);
     void moveFocus(int direction);
 };
 

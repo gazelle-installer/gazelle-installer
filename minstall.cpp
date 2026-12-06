@@ -29,6 +29,7 @@
 #include <sys/types.h>
 #include <sys/sysinfo.h>
 
+#include <QCloseEvent>
 #include <QCommandLineParser>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -123,8 +124,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     }
     gui.textHelp->installEventFilter(this);
     gui.boxInstall->hide();
-    gui.checkExitReboot->setChecked(false);
-    gui.checkExitReboot->hide();
 
     advanced = args.isSet(u"advanced"_s);
     modeOOBE = args.isSet(u"oobe"_s);
@@ -147,18 +146,17 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     PROJECTFORUM = appConf.getString(u"Forum"_s);
     appConf.setSection();
 
+    setupInstallerPages();
+    forms.insert(Step::SPLASH, {.page = &splashPage});
+    installForm(Step::SPLASH, forms[Step::SPLASH]);
     // Setup TUI widgets if in TUI mode
     if (ui::Context::isTUI()) {
-        setupPageSplashTUI();
-        setupPageTermsTUI();
         setupPageInstallationTUI();
         setupPageReplaceTUI();
         setupPagePartitionsTUI();
         setupPageConfirmTUI();
         setupPageBootTUI();
         setupPageSwapTUI();
-        setupPageTipsTUI();
-        setupPageEndTUI();
     }
 
     gotoPage(Step::SPLASH);
@@ -187,7 +185,7 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
                 const bool closenow = (!msg || !*msg);
                 if(!closenow) {
                     proc.log("FAILED START - "_L1 + msg, MProcess::LOG_FAIL);
-                    gui.labelSplash->setText(tr(msg));
+                    splashText.setValue(tr(msg));
                 }
                 abortEndUI(closenow);
             }
@@ -270,7 +268,7 @@ bool MInstall::canGoBack() const noexcept
     }
 
     // Can't go back from SPLASH page
-    if (currentPageIndex == Step::SPLASH) {
+    if (currentPageIndex == Step::SPLASH || currentPageIndex == Step::END || currentPageIndex == Step::TIPS) {
         return false;
     }
 
@@ -294,7 +292,7 @@ bool MInstall::canGoNext() const noexcept
     }
 
     const auto form = forms.constFind(currentPageIndex);
-    if (form != forms.cend()) return !form->page->inputError().field;
+    if (form != forms.cend() && currentPageIndex != Step::TIPS && currentPageIndex != Step::END) return !form->page->inputError().field;
 
     switch (currentPageIndex) {
     case Step::TIPS:
@@ -446,9 +444,82 @@ MInstall::~MInstall() {
     if (throbber) delete throbber;
 }
 
+void MInstall::setupInstallerPages()
+{
+    splashText.setValue(QCoreApplication::translate("MeInstall", "Gathering Information, please stand by."));
+    splashPage.document = &splashText;
+    splashPage.documentFormat = Qt::RichText;
+    splashPage.banner = true;
+    splashPage.terminalHint = tr("Press ENTER or SPACE to continue");
+    termsPage.title = QCoreApplication::translate("MeInstall", "Terms of Use");
+    termsPage.fields = {&keyboardAction};
+    termsPage.document = &termsText;
+    termsPage.help = "<p><b>"_L1 + tr("General Instructions") + "</b><br/>"_L1
+            + (modeOOBE ? QString() : (tr("BEFORE PROCEEDING, CLOSE ALL OTHER APPLICATIONS.") + "</p><p>"_L1))
+            + tr("On each page, please read the instructions, make your selections, and then click on Next when you are ready to proceed."
+                " You will be prompted for confirmation before any destructive actions are performed.") + "</p>"_L1
+            + "<p><b>"_L1 + tr("Limitations") + "</b><br/>"_L1
+            + tr("Remember, this software is provided AS-IS with no warranty what-so-ever."
+                " It is solely your responsibility to backup your data before proceeding.") + "</p>"_L1;
+    splashPage.help = termsPage.help;
+    keyboardAction.visible = ui::Context::isGUI();
+    keyboardAction.activate = [this] { runKeyboardSetup(); };
+    termsPage.terminalHint = tr("Press ENTER or SPACE to continue");
+    tipsPage.title = QCoreApplication::translate("MeInstall", "Tips");
+    tipsPage.fields = {&restart};
+    tipsPage.document = &tipText;
+    tipsPage.documentFormat = Qt::RichText;
+    tipsPage.terminalHint = tr("SPACE: toggle restart | PgUp/PgDn: scroll");
+    tipsPage.help = "<p><b>"_L1 + tr("Installation in Progress") + "</b><br/>"_L1
+            + tr("%1 is installing. For a fresh install, this will probably take 3-20 minutes, depending on the speed of your system and the size of any partitions you are reformatting.").arg(PROJECTNAME)
+            + "</p><p>"_L1
+            + tr("If you click the Abort button, the installation will be stopped as soon as possible.")
+            + "</p><p>"_L1
+            + "<b>"_L1 + tr("Change settings while you wait") + "</b><br/>"_L1
+            + tr("While %1 is being installed, you can click on the <b>Next</b> or <b>Back</b> buttons to enter other information required for the installation.").arg(PROJECTNAME)
+            + "</p><p>"_L1
+            + tr("Complete these steps at your own pace. The installer will wait for your input if necessary.")
+            + "</p>"_L1;
+    endPage.title = QCoreApplication::translate("MeInstall", "Installation complete");
+    endPage.document = &reminders;
+    endPage.terminalHint = tr("ENTER: exit | PgUp/PgDn: scroll");
+    endPage.help = "<p><b>"_L1 + tr("Congratulations!") + "</b><br/>"_L1
+            + tr("You have completed the installation of %1.").arg(PROJECTNAME) + "</p>"_L1
+            "<p><b>"_L1 + tr("Finding Applications") + "</b><br/>"_L1
+            + tr("There are hundreds of excellent applications installed with %1."
+                " The best way to learn about them is to browse through the Menu and try them."
+                " Many of the apps were developed specifically for the %1 project."
+                " These are shown in the main menus.").arg(PROJECTNAME)
+            + "<p>"_L1 + tr("In addition %1 includes many standard Linux applications"
+                " that are run only from the command line and therefore do not show up in the Menu.").arg(PROJECTNAME)
+            + "</p><p><b>"_L1 + tr("Enjoy using %1").arg(PROJECTNAME) + "</b></p>"_L1;
+
+    appConf.setSection(u"Links"_s);
+    QStringList links;
+    for (const QString &key : appConf.getKeys()) links << tr(key.toUtf8().constData()) + ": "_L1 + appConf.getString(key);
+    appConf.setSection();
+    reminders.setValue(tr("Support %1").arg(PROJECTNAME) + "\n\n"_L1
+        + tr("%1 is supported by people like you. Some help others at the support forum,"
+            " or translate help files into different languages, or make suggestions,"
+            " write documentation, or help test new software.").arg(PROJECTNAME)
+        + "\n\n"_L1 + links.join("\n\n"_L1));
+}
+
 void MInstall::registerPages()
 {
-    forms = {
+    forms.insert(QMap<int, RegisteredForm>{
+        {Step::TERMS, {.page = &termsPage, .onLeave = [this](int next) -> int {
+            return modeOOBE && next > Step::TERMS ? Step::NETWORK : next;
+        }}},
+        {Step::TIPS, {.page = &tipsPage, .onLeave = [this](int next) -> int {
+            if (next > Step::TIPS && phase != PH_FINISHED) return Step::TIPS;
+            if (next < Step::TIPS) {
+                if (oem) return Step::SWAP;
+                if (!haveOldHome) return !pretend && oobe->haveSnapshotUserAccounts ? Step::LOCALIZATION : Step::USER;
+            }
+            return next;
+        }}},
+        {Step::END, {.page = &endPage}},
         {Step::ENCRYPTION, {
             .page = &crypto->encryptionPage(),
             .onLeave = [this](int next) -> int {
@@ -497,31 +568,34 @@ void MInstall::registerPages()
                 return next;
             }
         }}
-    };
-
-    // Insert forms in wizard order among the pages that still come from Designer.
+    });
     for (auto it = forms.begin(); it != forms.end(); ++it) {
-        QWidget *widget;
-        if (ui::Context::isTUI()) {
-            it->tui = new ui::TuiForm(*it->page, this);
-            widget = new QWidget(gui.widgetStack);
-        } else {
-            it->gui = new ui::QtForm(*it->page, gui.widgetStack);
-            widget = it->gui;
-            for (const ui::FormField *field : it->page->fields) {
-                if (!it->page->passwords.isEmpty() || !field->choices.isEmpty() || !field->requiredMessage.isEmpty()) {
-                    connect(field, &ui::FormField::valueChanged, this, [this, step = it.key(), page = it->page] {
-                        if (currentPageIndex == step) gui.pushNext->setEnabled(!page->inputError().field);
-                    });
-                }
-            }
-        }
-        QString name = Wizard::pageNames().at(it.key());
-        name[0] = name[0].toUpper();
-        widget->setObjectName(u"page"_s + name);
-        gui.widgetStack->insertWidget(it.key(), widget);
+        if (it.key() != Step::SPLASH) installForm(it.key(), it.value());
     }
     Q_ASSERT(gui.widgetStack->count() == Step::END + 1);
+}
+
+void MInstall::installForm(int step, RegisteredForm &form)
+{
+    QWidget *widget;
+    if (ui::Context::isTUI()) {
+        form.tui = new ui::TuiForm(*form.page, this);
+        widget = new QWidget(gui.widgetStack);
+    } else {
+        form.gui = new ui::QtForm(*form.page, gui.widgetStack);
+        widget = form.gui;
+        for (const ui::FormField *field : form.page->fields) {
+            if (!form.page->passwords.isEmpty() || !field->choices.isEmpty() || !field->requiredMessage.isEmpty()) {
+                connect(field, &ui::FormField::valueChanged, this, [this, step, page = form.page] {
+                    if (currentPageIndex == step) gui.pushNext->setEnabled(!page->inputError().field);
+                });
+            }
+        }
+    }
+    QString name = Wizard::pageNames().at(step);
+    name[0] = name[0].toUpper();
+    widget->setObjectName(u"page"_s + name);
+    gui.widgetStack->insertWidget(step, widget);
 }
 
 ui::TuiForm *MInstall::terminalForm(int step) const
@@ -582,7 +656,7 @@ void MInstall::startup()
         if(nocheck) {
             proc.log(u"No media check"_s);
         } else {
-            checkmd5 = new CheckMD5(proc, gui.labelSplash);
+            checkmd5 = new CheckMD5(proc, splashText, this);
         }
 
         partman = new PartMan(proc, core, gui, *crypto, appConf, appArgs, this);
@@ -599,32 +673,9 @@ void MInstall::startup()
             + "<br/><img src=':/dialog-warning'/>"_L1 + tr("These actions cannot be undone. Do you want to continue?")
             + "<img src=':/dialog-warning'/>"_L1);
 
-        // set some distro-centric text
-        QString link_block;
-        appConf.setSection(u"Links"_s);
-        const QStringList &links = appConf.getKeys();
-        for (const QString &link : links) {
-            link_block += "\n\n"_L1 + tr(link.toUtf8().constData()) + ": "_L1 + appConf.getString(link);
-        }
-        appConf.setSection();
-
-        QString reminderText = tr("Support %1").arg(PROJECTNAME) + "\n\n"_L1
-            + tr("%1 is supported by people like you. Some help others at the support forum,"
-                " or translate help files into different languages, or make suggestions,"
-                " write documentation, or help test new software.").arg(PROJECTNAME)
-            + '\n' + link_block;
-
-        if (ui::Context::isGUI()) {
-            gui.textReminders->setPlainText(reminderText);
-        } else {
-            if (tui_textReminders) {
-                tui_textReminders->setText(reminderText);
-            }
-        }
     }
 
     setupkeyboardbutton();
-    connect(gui.pushSetKeyboard, &QPushButton::clicked, this, &MInstall::runKeyboardSetup);
 
     oobe = new Oobe(proc, core, gui, appConf, oem, modeOOBE, this);
     connect(oobe, &Oobe::servicesRequested, this, [this] { gotoPage(Step::SERVICES); });
@@ -654,10 +705,6 @@ void MInstall::startup()
         // Override with whatever is in the config.
         loadConfig(1);
     }
-
-    gui.textCopyright->setPlainText(tr("%1 is an independent Linux distribution based on Debian Stable.\n\n"
-        "%1 uses some components from MEPIS Linux which are released under an Apache free license."
-        " Some MEPIS components have been modified for %1.\n\nEnjoy using %1").arg(PROJECTNAME));
 
     // Wait for any outstanding MD5 checks to finish.
     if (checkmd5) {
@@ -834,35 +881,25 @@ void MInstall::processNextPhase() noexcept
             if (appArgs.isSet(u"poweroff"_s)) {
                 runShutdown(u"poweroff"_s);
             }
-            // TUI mode: check if automatic reboot checkbox is selected
-            if (ui::Context::isTUI() && tui_checkTipsReboot && tui_checkTipsReboot->isChecked()) {
+            if (restart.value().toBool()) {
                 if (confirmRebootCountdown()) {
                     runShutdown(u"reboot"_s);
-                }
-            }
-            // GUI mode: skip END page and reboot if checkbox was checked
-            if (ui::Context::isGUI() && gui.checkExitReboot->isChecked()) {
-                if (pretend) {
+                    tui_exitRequested = true;
                     qApp->exit(EXIT_SUCCESS);
                     return;
                 }
-                if (confirmRebootCountdown()) {
-                    runShutdown(u"reboot"_s);
-                    qApp->exit(EXIT_SUCCESS);
-                    return;
-                }
-                // User cancelled the restart — fall through to the END page.
+                restart.setValue(false);
             }
             gotoPage(Step::END);
         }
         // This OOBE phase is only run under --oobe mode.
         if (modeOOBE && phase == PH_READY) {
             phase = PH_OUT_OF_BOX;
-            gui.labelSplash->setText(tr("Configuring system. Please wait."));
+            splashText.setValue(tr("Configuring system. Please wait."));
             gotoPage(Step::SPLASH);
             oobe->process();
             phase = PH_FINISHED;
-            gui.labelSplash->setText(tr("Configuration complete. Restarting system."));
+            splashText.setValue(tr("Configuration complete. Restarting system."));
             const QString rebootCmd = QFileInfo(u"/usr/bin/reboot"_s).isExecutable()
                 ? u"/usr/bin/reboot"_s : u"/usr/sbin/reboot"_s;
             proc.exec(rebootCmd);
@@ -874,7 +911,7 @@ void MInstall::processNextPhase() noexcept
         proc.log("FAILED Phase "_L1 + QString::number(phase) + " - "_L1 + msg, MProcess::LOG_FAIL);
 
         const bool closing = (abortion == AB_CLOSING);
-        gui.labelSplash->setText(tr(msg));
+        splashText.setValue(tr(msg));
         abortUI(false, closing);
         proc.unhalt();
         if (!modeOOBE) {
@@ -900,12 +937,6 @@ void MInstall::pretendNextPhase() noexcept
     if (phase == PH_WAITING_FOR_INFO && gui.widgetStack->currentIndex() == Step::TIPS) {
         saveConfig();
         phase = PH_FINISHED;
-        // TUI mode: check if automatic reboot checkbox is selected (skip in pretend mode)
-        if (!pretend && ui::Context::isTUI() && tui_checkTipsReboot && tui_checkTipsReboot->isChecked()) {
-            if (confirmRebootCountdown()) {
-                runShutdown(u"reboot"_s);
-            }
-        }
         gotoPage(Step::END);
     }
 }
@@ -992,12 +1023,12 @@ int MInstall::showPage(int curr, int next) noexcept
     if (next == Step::SPLASH) { // Enter splash screen
         gui.boxMain->setCursor(Qt::WaitCursor);
         appConf.setSection(u"GUI"_s);
-        if (appConf.getBoolean(u"SplashThrobber"_s, true)) {
-            throbber = new Throbber(gui.labelSplash);
+        if (ui::Context::isGUI() && !throbber && appConf.getBoolean(u"SplashThrobber"_s, true)) {
+            throbber = new Throbber(forms[Step::SPLASH].gui->editorFor(&splashText));
         }
         appConf.setSection();
     } else if (curr == Step::SPLASH) { // Leave splash screen
-        gui.labelSplash->clear();
+        splashText.setValue(QString());
         if (throbber) {
             delete throbber;
             throbber = nullptr;
@@ -1026,8 +1057,6 @@ int MInstall::showPage(int curr, int next) noexcept
             }
         }
         return form->onLeave ? form->onLeave(next) : next;
-    } else if (curr == Step::TERMS && next > curr) {
-        if (modeOOBE) return Step::NETWORK;
     } else if (curr == Step::INSTALLATION && next > curr) {
         if (gui.radioEntireDrive->isChecked()) {
             if (ui::Context::isTUI() && pretend) {
@@ -1141,7 +1170,7 @@ int MInstall::showPage(int curr, int next) noexcept
             } else {
                 if (gui.radioEntireDrive->isChecked()) {
                     if (!autopart->buildLayout()) {
-                        gui.labelSplash->setText(tr("Cannot find selected drive."));
+                        splashText.setValue(tr("Cannot find selected drive."));
                         abortEndUI(false);
                         return Step::SPLASH;
                     }
@@ -1167,16 +1196,6 @@ int MInstall::showPage(int curr, int next) noexcept
         return next;
     } else if (curr == Step::SWAP && next > curr) {
         return oem ? Step::TIPS : Step::NETWORK;
-    } else if (curr == Step::TIPS && next < curr) { // Backward
-        if (oem) {
-            return Step::SWAP;
-        } else if (!haveOldHome) {
-            // skip pageOldHome
-            if (!pretend && oobe && oobe->haveSnapshotUserAccounts) {
-                return Step::LOCALIZATION;
-            }
-            return Step::USER;
-        }
     }
     return next;
 }
@@ -1204,18 +1223,6 @@ void MInstall::pageDisplayed(int next) noexcept
         enableNext = !form->page->inputError().field;
     }
     switch (next) {
-    case Step::SPLASH:
-        if (phase > PH_READY) break;
-        [[fallthrough]];
-    case Step::TERMS:
-        gui.textHelp->setText("<p><b>"_L1 + tr("General Instructions") + "</b><br/>"_L1
-            + (modeOOBE ? QString() : (tr("BEFORE PROCEEDING, CLOSE ALL OTHER APPLICATIONS.") + "</p><p>"_L1))
-            + tr("On each page, please read the instructions, make your selections, and then click on Next when you are ready to proceed."
-                " You will be prompted for confirmation before any destructive actions are performed.") + "</p>"_L1
-            + "<p><b>"_L1 + tr("Limitations") + "</b><br/>"_L1
-            + tr("Remember, this software is provided AS-IS with no warranty what-so-ever."
-                " It is solely your responsibility to backup your data before proceeding.") + "</p>"_L1);
-        break;
     case Step::INSTALLATION:
         gui.textHelp->setText("<p><b>"_L1 + tr("Installation Options") + "</b><br/>"_L1
             + tr("If you are running Mac OS or Windows OS (from Vista onwards), you may have to use that system's software to set up partitions and boot manager before installing.") + "</p>"_L1
@@ -1377,36 +1384,11 @@ void MInstall::pageDisplayed(int next) noexcept
         break;
 
     case Step::TIPS:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Installation in Progress") + "</b><br/>"_L1
-            + tr("%1 is installing. For a fresh install, this will probably take 3-20 minutes, depending on the speed of your system and the size of any partitions you are reformatting.").arg(PROJECTNAME)
-            + "</p><p>"_L1
-            + tr("If you click the Abort button, the installation will be stopped as soon as possible.")
-            + "</p><p>"_L1
-            + "<b>"_L1 + tr("Change settings while you wait") + "</b><br/>"_L1
-            + tr("While %1 is being installed, you can click on the <b>Next</b> or <b>Back</b> buttons to enter other information required for the installation.").arg(PROJECTNAME)
-            + "</p><p>"_L1
-            + tr("Complete these steps at your own pace. The installer will wait for your input if necessary.")
-            + "</p>"_L1);
-        if (ui::Context::isGUI() && gui.checkExitReboot->isHidden()) {
-            gui.checkExitReboot->setText(tr("Automatically restart when the installation is done"));
-            gui.boxTips->layout()->addWidget(gui.checkExitReboot);
-            gui.checkExitReboot->show();
-        }
         enableNext = false;
         break;
 
     case Step::END:
         gui.pushClose->setEnabled(false);
-        gui.textHelp->setText("<p><b>"_L1 + tr("Congratulations!") + "</b><br/>"_L1
-            + tr("You have completed the installation of %1.").arg(PROJECTNAME) + "</p>"_L1
-            "<p><b>"_L1 + tr("Finding Applications") + "</b><br/>"_L1
-            + tr("There are hundreds of excellent applications installed with %1."
-                " The best way to learn about them is to browse through the Menu and try them."
-                " Many of the apps were developed specifically for the %1 project."
-                " These are shown in the main menus.").arg(PROJECTNAME)
-            + "<p>"_L1 + tr("In addition %1 includes many standard Linux applications"
-                " that are run only from the command line and therefore do not show up in the Menu.").arg(PROJECTNAME)
-            + "</p><p><b>"_L1 + tr("Enjoy using %1").arg(PROJECTNAME) + "</b></p>"_L1);
         break;
     }
 
@@ -1507,14 +1489,7 @@ void MInstall::gotoPage(int next) noexcept
             qApp->setOverrideCursor(Qt::WaitCursor);
         }
 
-        bool shouldReboot = false;
-        if (ui::Context::isGUI()) {
-            shouldReboot = gui.checkExitReboot->isChecked();
-        } else {
-            shouldReboot = tui_checkExitReboot && tui_checkExitReboot->isChecked();
-        }
-
-        if (!pretend && shouldReboot) {
+        if (!pretend && restart.value().toBool()) {
             if (!confirmRebootCountdown()) {
                 // User cancelled the restart — abort the finish and stay in place.
                 if (ui::Context::isGUI()) {
@@ -1528,6 +1503,7 @@ void MInstall::gotoPage(int next) noexcept
             }
             runShutdown(u"reboot"_s);
         }
+        tui_exitRequested = true;
         qApp->exit(EXIT_SUCCESS);
         return;
     }
@@ -1617,7 +1593,7 @@ void MInstall::closeEvent(QCloseEvent *event) noexcept
     } else if (modeOOBE) {
         // Shutdown for pending or fully aborted OOBE
         event->ignore();
-        gui.labelSplash->clear();
+        splashText.setValue(QString());
         gotoPage(Step::SPLASH);
         proc.unhalt();
         if (!pretend) {
@@ -1725,7 +1701,7 @@ void MInstall::progressUpdate(int value) noexcept
     switch(newtip)
     {
     case 0:
-        gui.textTips->setText(tr("<p><b>Getting Help</b><br/>"
+        tipText.setValue(tr("<p><b>Getting Help</b><br/>"
                              "Basic information about %1 is at %2.</p><p>"
                              "There are volunteers to help you at the %3 forum, %4</p>"
                              "<p>If you ask for help, please remember to describe your problem and your computer "
@@ -1733,13 +1709,13 @@ void MInstall::progressUpdate(int value) noexcept
         break;
 
     case 1:
-        gui.textTips->setText(tr("<p><b>Repairing Your Installation</b><br/>"
+        tipText.setValue(tr("<p><b>Repairing Your Installation</b><br/>"
                              "If %1 stops working from the hard drive, sometimes it's possible to fix the problem by booting from LiveDVD or LiveUSB and running one of the included utilities in %1 or by using one of the regular Linux tools to repair the system.</p>"
                              "<p>You can also use your %1 LiveDVD or LiveUSB to recover data from MS-Windows systems!</p>").arg(PROJECTNAME));
         break;
 
     case 3:
-        gui.textTips->setText(tr("<p><b>Adjusting Your Sound Mixer</b><br/>"
+        tipText.setValue(tr("<p><b>Adjusting Your Sound Mixer</b><br/>"
                              " %1 attempts to configure the sound mixer for you but sometimes it will be "
                              "necessary for you to turn up volumes and unmute channels in the mixer "
                              "in order to hear sound.</p> "
@@ -1747,12 +1723,12 @@ void MInstall::progressUpdate(int value) noexcept
         break;
 
     case 4:
-        gui.textTips->setText(tr("<p><b>Keep Your Copy of %1 up-to-date</b><br/>"
+        tipText.setValue(tr("<p><b>Keep Your Copy of %1 up-to-date</b><br/>"
                              "For more information and updates please visit</p><p> %2</p>").arg(PROJECTNAME, PROJECTFORUM));
         break;
 
     default:
-        gui.textTips->setText(tr("<p><b>Special Thanks</b><br/>Thanks to everyone who has chosen to support %1 with their time, money, suggestions, work, praise, ideas, promotion, and/or encouragement.</p>"
+        tipText.setValue(tr("<p><b>Special Thanks</b><br/>Thanks to everyone who has chosen to support %1 with their time, money, suggestions, work, praise, ideas, promotion, and/or encouragement.</p>"
                              "<p>Without you there would be no %1.</p>"
                              "<p>%2 Dev Team</p>").arg(PROJECTNAME, PROJECTSHORTNAME));
         break;
@@ -1762,9 +1738,13 @@ void MInstall::progressUpdate(int value) noexcept
 void MInstall::setupkeyboardbutton() noexcept
 {
     const MIni ini(u"/etc/default/keyboard"_s, MIni::ReadOnly);
-    gui.labelKeyboardModel->setText(ini.getString(u"XKBMODEL"_s));
-    gui.labelKeyboardLayout->setText(ini.getString(u"XKBLAYOUT"_s));
-    gui.labelKeyboardVariant->setText(ini.getString(u"XKBVARIANT"_s));
+    termsText.setValue(tr("%1 is an independent Linux distribution based on Debian Stable.\n\n"
+        "%1 uses some components from MEPIS Linux which are released under an Apache free license."
+        " Some MEPIS components have been modified for %1.\n\nEnjoy using %1").arg(PROJECTNAME) + "\n\n"_L1 + QCoreApplication::translate("MeInstall", "Keyboard Settings")
+        + "\n"_L1 + QCoreApplication::translate("MeInstall", "Model:") + ' ' + ini.getString(u"XKBMODEL"_s)
+        + "\n"_L1 + QCoreApplication::translate("MeInstall", "Layout:") + ' ' + ini.getString(u"XKBLAYOUT"_s)
+        + "\n"_L1 + QCoreApplication::translate("MeInstall", "Variant:") + ' ' + ini.getString(u"XKBVARIANT"_s));
+
 }
 
 void MInstall::runKeyboardSetup() noexcept
@@ -1780,57 +1760,6 @@ void MInstall::runKeyboardSetup() noexcept
 }
 
 // TUI Functions
-
-void MInstall::setupPageSplashTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-    
-    qInfo() << "Setting up TUI widgets for pageSplash...";
-    
-    // Create TUI label for splash message
-    tui_labelSplash = new ui::QLabel();
-    tui_labelSplash->setPosition(8, 10);  // Centered-ish position
-    tui_labelSplash->setText(tr("Welcome to %1 Installer").arg(PROJECTNAME));
-    tui_labelSplash->show();
-}
-
-void MInstall::setupPageEndTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageEnd...";
-
-    // Create TUI label for reminders text
-    tui_textReminders = new ui::QLabel();
-    tui_textReminders->setPosition(3, 5);
-    tui_textReminders->setText("Support information will be displayed here.");
-    tui_textReminders->show();
-    
-    // Note: Reboot checkbox is now on TIPS page, not here
-}
-
-void MInstall::setupPageTermsTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-    
-    qInfo() << "Setting up TUI widgets for pageTerms...";
-    
-    // Create TUI label for copyright/terms text
-    tui_textCopyright = new ui::QLabel();
-    tui_textCopyright->setPosition(3, 2);
-    tui_textCopyright->setText(tr("%1 is an independent Linux distribution based on Debian Stable.\n\n"
-        "%1 uses some components from MEPIS Linux which are released under an Apache free license."
-        " Some MEPIS components have been modified for %1.\n\nEnjoy using %1").arg(PROJECTNAME));
-    tui_textCopyright->show();
-    
-    // Keyboard settings not available in TUI mode
-}
 
 void MInstall::setupPageInstallationTUI() noexcept
 {
@@ -2285,101 +2214,6 @@ void MInstall::syncSwapTuiFromGui() noexcept
     if (tui_labelZramRecPercent) tui_labelZramRecPercent->setEnabled(zramEnabled && zramPercent);
     if (tui_textZramSize) tui_textZramSize->setEnabled(zramEnabled && zramSize);
     if (tui_labelZramRecSize) tui_labelZramRecSize->setEnabled(zramEnabled && zramSize);
-}
-
-void MInstall::setupPageTipsTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageTips...";
-
-    // Title label
-    tui_labelTipsTitle = new ui::QLabel();
-    tui_labelTipsTitle->setPosition(2, 2);
-    tui_labelTipsTitle->setText(tr("Installation in Progress"));
-    tui_labelTipsTitle->show();
-
-    // Info label
-    tui_labelTipsInfo = new ui::QLabel();
-    tui_labelTipsInfo->setPosition(4, 2);
-    tui_labelTipsInfo->setText(tr("The system is being installed.\nThis may take several minutes."));
-    tui_labelTipsInfo->show();
-    
-    // Reboot checkbox
-    tui_checkTipsReboot = new ui::QCheckBox();
-    tui_checkTipsReboot->setPosition(14, 2);
-    tui_checkTipsReboot->setText(tr("Reboot automatically when installation completes"));
-    tui_checkTipsReboot->setChecked(false);  // Disabled by default
-    tui_checkTipsReboot->show();
-}
-
-void MInstall::renderPageSplash() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-    
-    if (tui_labelSplash) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelSplash->tuiWidget());
-        if (tuiWidget) {
-            int maxY, maxX;
-            getmaxyx(stdscr, maxY, maxX);
-            (void)maxY;
-            tuiWidget->setWordWrap(true);
-            tuiWidget->setWidth(maxX - 12);
-            tuiWidget->render();
-        }
-    }
-
-    // Show instruction at bottom
-    mvprintw(12, 10, "Press ENTER or SPACE to continue...");
-}
-
-void MInstall::renderPageEnd() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;  // Only render in TUI mode
-    }
-
-    attron(A_BOLD);
-    mvprintw(2, 2, "%s", tr("Installation complete").toUtf8().constData());
-    attroff(A_BOLD);
-
-    if (tui_textReminders) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_textReminders->tuiWidget());
-        if (tuiWidget) {
-            int maxY, maxX;
-            getmaxyx(stdscr, maxY, maxX);
-            (void)maxY;
-            tuiWidget->setWordWrap(true);
-            tuiWidget->setWidth(maxX - 7);
-            tuiWidget->render();
-        }
-    }
-
-    mvprintw(20, 2, "ENTER: exit");
-}
-
-void MInstall::renderPageTerms() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    if (tui_textCopyright) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_textCopyright->tuiWidget());
-        if (tuiWidget) {
-            int maxY, maxX;
-            getmaxyx(stdscr, maxY, maxX);
-            (void)maxY;
-            tuiWidget->setWordWrap(true);
-            tuiWidget->setWidth(maxX - 4);
-            tuiWidget->render();
-        }
-    }
-
 }
 
 void MInstall::renderPageInstallation() noexcept
@@ -3219,28 +3053,8 @@ void MInstall::renderPageSwap() noexcept
     mvprintw(21, 2, "ENTER: continue | Backspace: go back");
 }
 
-void MInstall::renderPageTips() noexcept
+void MInstall::renderProgressBar() noexcept
 {
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    // Render title
-    if (tui_labelTipsTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelTipsTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Render info
-    if (tui_labelTipsInfo) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelTipsInfo->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
     // Progress bar + status on same line
     const int barWidth = 40;
     const int maxVal = gui.progInstall->maximum() > 0 ? gui.progInstall->maximum() : 100;
@@ -3262,26 +3076,8 @@ void MInstall::renderPageTips() noexcept
     
     QString bar = "["_L1 + QString(filled, '#') + spin + QString(barWidth - filled, ' ') + "]"_L1;
     
-    // Clear and print: [####/           ] 25% - Status message
-    int maxY, maxX;
-    getmaxyx(stdscr, maxY, maxX);
-    (void)maxY;
-    QString fullLine = QString("%1 %2").arg(bar).arg(status);
-    // Pad with spaces to clear the rest of the line
-    int lineLen = fullLine.length();
-    if (lineLen < maxX - 4) {
-        fullLine += QString(maxX - 4 - lineLen, ' ');
-    }
-    mvprintw(10, 2, "%s", fullLine.toUtf8().constData());
-    
-    // Render reboot checkbox with focus
-    if (tui_checkTipsReboot) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkTipsReboot->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->setFocus(true);  // Always keep focus on checkbox so SPACE works
-            tuiWidget->render();
-        }
-    }
+    const QString line = QString("%1 %2").arg(bar, status);
+    mvaddstr(3, 2, line.left(qMax(0, COLS - 3)).toUtf8().constData());
 }
 
 void MInstall::renderCurrentPage() noexcept
@@ -3293,13 +3089,10 @@ void MInstall::renderCurrentPage() noexcept
     // Render based on current page
     if (auto *form = terminalForm(currentPageIndex)) {
         form->render();
+        if (currentPageIndex == Step::TIPS) renderProgressBar();
         return;
     }
-    if (currentPageIndex == Step::SPLASH) {
-        renderPageSplash();
-    } else if (currentPageIndex == Step::TERMS) {
-        renderPageTerms();
-    } else if (currentPageIndex == Step::INSTALLATION) {
+    if (currentPageIndex == Step::INSTALLATION) {
         renderPageInstallation();
     } else if (currentPageIndex == Step::REPLACE) {
         renderPageReplace();
@@ -3311,10 +3104,6 @@ void MInstall::renderCurrentPage() noexcept
         renderPageBoot();
     } else if (currentPageIndex == Step::SWAP) {
         renderPageSwap();
-    } else if (currentPageIndex == Step::TIPS) {
-        renderPageTips();
-    } else if (currentPageIndex == Step::END) {
-        renderPageEnd();
     } else {
         mvprintw(5, 5, "Page %d - TUI rendering not yet implemented", currentPageIndex);
     }
@@ -3335,6 +3124,9 @@ void MInstall::handleInput(int key) noexcept
     // Handle input based on current page
     if (auto *form = terminalForm(currentPageIndex)) {
         if (form->handleControlKey(key)) return;
+        if ((key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) && !canGoBack()) return;
+        if (currentPageIndex == Step::TIPS && (key == '\n' || key == KEY_ENTER)) return;
+        if ((currentPageIndex == Step::SPLASH || currentPageIndex == Step::TERMS) && key == ' ') key = '\n';
         if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !form->editingText())) {
             gotoPage(currentPageIndex - 1);
         } else if (key == '\n' || key == KEY_ENTER) {
@@ -3344,40 +3136,7 @@ void MInstall::handleInput(int key) noexcept
         }
         return;
     }
-    if (currentPageIndex == Step::END) {
-        // pageEnd has only checkbox (label is not interactive)
-        // Space or Enter to toggle checkbox
-        if (tui_checkExitReboot) {
-            auto* checkbox = dynamic_cast<qtui::TCheckBox*>(tui_checkExitReboot->tuiWidget());
-            if (checkbox && key == ' ') {
-                checkbox->toggle();
-            }
-        }
-        if (key == '\n' || key == KEY_ENTER) {
-            bool wantReboot = false;
-            if (tui_checkExitReboot) {
-                auto* checkbox = dynamic_cast<qtui::TCheckBox*>(tui_checkExitReboot->tuiWidget());
-                if (checkbox) wantReboot = checkbox->isChecked();
-            }
-            if (!pretend && wantReboot) {
-                if (confirmRebootCountdown()) {
-                    runShutdown(u"reboot"_s);
-                }
-            }
-            tui_exitRequested = true;
-        }
-    } else if (currentPageIndex == Step::TERMS) {
-        if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
-            gotoPage(currentPageIndex - 1);
-        } else if (key == ' ' || key == '\n' || key == KEY_ENTER) {
-            gotoPage(currentPageIndex + 1);
-        }
-    } else if (currentPageIndex == Step::SPLASH) {
-        // pageSplash: Enter/Space to continue to terms page
-        if (key == ' ' || key == '\n' || key == KEY_ENTER) {
-            gotoPage(currentPageIndex + 1);
-        }
-    } else if (currentPageIndex == Step::INSTALLATION) {
+    if (currentPageIndex == Step::INSTALLATION) {
         qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
         qtui::TCheckBox* dualDrive = nullptr;
         qtui::TComboBox* comboSystem = nullptr;
@@ -4318,37 +4077,8 @@ void MInstall::handleInput(int key) noexcept
 
         ensureFocus();
         applyFocus();
-    } else if (currentPageIndex == Step::TIPS) {
-        // pageTips: Allow toggling reboot checkbox during installation
-        qtui::TCheckBox* rebootCheck = tui_checkTipsReboot
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkTipsReboot->tuiWidget())
-            : nullptr;
-        
-        if (rebootCheck && rebootCheck->handleKey(key)) {
-            // handleKey already toggles the checkbox for SPACE/ENTER
-            gui.checkExitReboot->setChecked(rebootCheck->isChecked());
-        } else if (key == '\n' || key == KEY_ENTER) {
-            if (phase == PH_FINISHED) {
-                // Sync checkbox state to GUI widget
-                if (rebootCheck) {
-                    gui.checkExitReboot->setChecked(rebootCheck->isChecked());
-                }
-                // If reboot is checked, show countdown then reboot; otherwise go to END page
-                if (gui.checkExitReboot->isChecked()) {
-                    if (confirmRebootCountdown()) {
-                        runShutdown(u"reboot"_s);
-                    } else {
-                        // User cancelled — fall back to the END page.
-                        gotoPage(Step::END);
-                    }
-                } else {
-                    gotoPage(Step::END);
-                }
-            }
-        }
     }
 
-    // Future: Add input handling for other pages
 }
 
 void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
@@ -4365,23 +4095,7 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         form->handleMouse(mouseY, mouseX);
         return;
     }
-    if (currentPageIndex == Step::END) {
-        if (tui_checkExitReboot) {
-            auto* checkbox = dynamic_cast<qtui::TCheckBox*>(tui_checkExitReboot->tuiWidget());
-            if (checkbox && checkbox->handleMouse(mouseY, mouseX)) {
-                checkbox->setFocus(true);
-            }
-        }
-    } else if (currentPageIndex == Step::TIPS) {
-        // Handle mouse clicks on reboot checkbox
-        if (tui_checkTipsReboot) {
-            auto* checkbox = dynamic_cast<qtui::TCheckBox*>(tui_checkTipsReboot->tuiWidget());
-            if (checkbox && checkbox->handleMouse(mouseY, mouseX)) {
-                // handleMouse already toggles the checkbox internally
-                gui.checkExitReboot->setChecked(checkbox->isChecked());
-            }
-        }
-    } else if (currentPageIndex == Step::INSTALLATION) {
+    if (currentPageIndex == Step::INSTALLATION) {
         qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
         qtui::TCheckBox* dualDrive = nullptr;
         qtui::TComboBox* comboSystem = nullptr;

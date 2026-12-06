@@ -9,6 +9,7 @@
 #include <QRadioButton>
 #include <QSignalBlocker>
 #include <QTreeWidget>
+#include <QTextBrowser>
 #include <QVBoxLayout>
 #include "qtform.h"
 #include "choicebinding.h"
@@ -22,6 +23,20 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
 {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
+    if (page.banner && page.document) {
+        auto *label = new ::QLabel(this);
+        auto font = label->font();
+        font.setPointSize(36);
+        label->setFont(font);
+        label->setTextFormat(page.documentFormat);
+        label->setAlignment(Qt::AlignCenter);
+        label->setWordWrap(true);
+        label->setText(page.document->value().toString());
+        connect(page.document, &FormField::valueChanged, label, [label](const QVariant &value) { label->setText(value.toString()); });
+        layout->addWidget(label);
+        editors.insert(page.document, label);
+        return;
+    }
     auto *group = new QGroupBox(page.title, this);
     layout->addWidget(group);
     if (!page.checkListColumns.isEmpty()) {
@@ -30,7 +45,19 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
     }
     auto *rows = new QFormLayout(group);
     rows->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    layout->addStretch();
+    if (page.document) {
+        auto *text = new QTextBrowser(group);
+        auto display = [text, format = page.documentFormat](const QVariant &value) {
+            if (format == Qt::RichText) text->setHtml(value.toString());
+            else text->setPlainText(value.toString());
+        };
+        display(page.document->value());
+        connect(page.document, &FormField::valueChanged, text, display);
+        rows->addRow(text);
+        editors.insert(page.document, text);
+    } else {
+        layout->addStretch();
+    }
     if (introduction) {
         introLabel = new ::QLabel(group);
         introLabel->setTextFormat(Qt::PlainText);

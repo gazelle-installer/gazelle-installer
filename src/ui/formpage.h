@@ -80,6 +80,10 @@ struct FormPage {
     std::function<QString()> introduction{};
 
     QList<PasswordFields *> passwords{};
+    FormField *document = nullptr;
+    Qt::TextFormat documentFormat = Qt::PlainText;
+    bool banner = false;
+    QString terminalHint{};
     const FormField *initialFocus = nullptr;
     const FormField *missingChoice() const;
     FormError inputError() const;

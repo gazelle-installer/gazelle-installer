@@ -22,14 +22,15 @@
 #include <QObject>
 #include <QCoreApplication>
 #include <QFutureWatcher>
-#include <QLabel>
+#include "ui/formpage.h"
+class QWidget;
 #include "mprocess.h"
 
 class CheckMD5 : public QObject
 {
     Q_OBJECT
 public:
-    CheckMD5(MProcess &mproc, QLabel *splash) noexcept;
+    CheckMD5(MProcess &mproc, ui::FormField &splash, QWidget *parent) noexcept;
     ~CheckMD5() noexcept;
     void wait();
     void halt(bool silent = false) noexcept;
@@ -49,7 +50,7 @@ private:
     };
     QFutureWatcher<CheckResult> watcher;
     MProcess &proc;
-    QLabel *labelSplash;
+    ui::FormField &splash;
     QString oldSplashText;
     class QListWidgetItem *logEntry = nullptr;
     MProcess::Status status = MProcess::STATUS_OK;

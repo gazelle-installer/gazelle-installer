@@ -1,4 +1,5 @@
 #include <QCoreApplication>
+#include <QTextDocument>
 #include "qtui/tcheckbox.h"
 #include "qtui/tlineedit.h"
 #include "qtui/tradiobutton.h"
@@ -11,8 +12,21 @@
 namespace ui {
 
 TuiForm::TuiForm(const FormPage &page, QObject *parent)
-    : QObject(parent), title(page.title), emptyMessage(page.emptyMessage), introduction(page.introduction)
+    : QObject(parent), title(page.title), emptyMessage(page.emptyMessage), introduction(page.introduction), terminalHint(page.terminalHint)
 {
+    if (page.document) {
+        auto display = [this, format = page.documentFormat](const QVariant &value) {
+            documentText = value.toString();
+            if (format == Qt::RichText) {
+                QTextDocument text;
+                text.setHtml(documentText);
+                documentText = text.toPlainText();
+            }
+            documentOffset = 0;
+        };
+        display(page.document->value());
+        connect(page.document, &FormField::valueChanged, this, display);
+    }
     int line = 0;
     for (FormField *field : page.fields) {
         if (!field->visible) continue;
@@ -148,16 +162,39 @@ void TuiForm::render()
         }
         if (!row.field->enabled) attroff(A_DIM);
     }
+    if (!documentText.isEmpty()) renderDocument(rows.isEmpty() ? firstRow : firstRow + rows.last().line + 2 - scroll, lastRow);
     if (!message.isEmpty()) {
         const int errorRow = rows.isEmpty() ? firstRow : firstRow + rows.last().line - scroll + 2;
         mvaddstr(qMin(LINES - 2, errorRow), 2, message.toUtf8().constData());
-    } else if (focused >= 0 && LINES - 2 >= firstRow && COLS > 3) {
-        const QString hint = QCoreApplication::translate("TuiForm", "TAB to switch fields, SPACE to toggle, ENTER to continue");
+    } else if ((!terminalHint.isEmpty() || focused >= 0) && LINES - 2 >= firstRow && COLS > 3) {
+        const QString hint = terminalHint.isEmpty()
+            ? QCoreApplication::translate("TuiForm", "TAB to switch fields, SPACE to toggle, ENTER to continue") : terminalHint;
         mvaddnstr(LINES - 2, 2, hint.toUtf8().constData(), COLS - 3);
     }
     if (popupOpen()) rows[focused].combo->renderPopup();
     if (editingText()) rows[focused].edit->showCursor();
     else curs_set(0);
+}
+
+void TuiForm::renderDocument(int top, int bottom)
+{
+    if (top > bottom || COLS < 5) return;
+    const int width = COLS - 4;
+    QStringList lines;
+    for (QString line : documentText.split('\n')) {
+        while (line.size() > width) {
+            int end = line.lastIndexOf(' ', width);
+            if (end <= 0) end = width;
+            lines.append(line.left(end));
+            line = line.mid(end);
+            if (line.startsWith(' ')) line.remove(0, 1);
+        }
+        lines.append(line);
+    }
+    documentLimit = qMax(0, int(lines.size()) - (bottom - top + 1));
+    documentOffset = qBound(0, documentOffset, documentLimit);
+    for (int i = documentOffset; i < lines.size() && top <= bottom; ++i, ++top)
+        mvaddstr(top, 2, lines.at(i).toUtf8().constData());
 }
 
 bool TuiForm::editingText() const
@@ -210,6 +247,10 @@ void TuiForm::moveFocus(int direction)
 void TuiForm::handleKey(int key)
 {
     clearError();
+    if (!documentText.isEmpty() && (key == KEY_NPAGE || key == KEY_PPAGE)) {
+        documentOffset = qBound(0, documentOffset + (key == KEY_NPAGE ? 1 : -1) * qMax(1, LINES / 2), documentLimit);
+        return;
+    }
     if (key == '\t' || key == KEY_DOWN || (key == 27 && editingText())) moveFocus(1);
     else if (key == KEY_BTAB || key == KEY_UP) moveFocus(-1);
     else if (editingText()) rows[focused].edit->handleKey(key);

@@ -29,16 +29,16 @@
 #include <QFileInfo>
 #include <QCryptographicHash>
 #include <QDirIterator>
-#include <QMessageBox>
+#include "ui/qmessagebox.h"
 #include "checkmd5.h"
 #include "msettings.h"
 
 using namespace Qt::Literals::StringLiterals;
 
-CheckMD5::CheckMD5(MProcess &mproc, QLabel *splash) noexcept
-    : proc(mproc), labelSplash(splash)
+CheckMD5::CheckMD5(MProcess &mproc, ui::FormField &splash, QWidget *parent) noexcept
+    : QObject(parent), proc(mproc), splash(splash)
 {
-    oldSplashText = labelSplash->text();
+    oldSplashText = splash.value().toString();
 
     connect(&watcher, &QFutureWatcher<CheckResult>::progressValueChanged, this, &CheckMD5::watcher_progressValueChanged);
     connect(&watcher, &QFutureWatcher<CheckResult>::resultReadyAt, this, &CheckMD5::watcher_resultReadyAt);
@@ -71,13 +71,9 @@ void CheckMD5::wait()
 void CheckMD5::halt(bool silent) noexcept
 {
     if (!silent && !watcher.isCanceled()) {
-        QMessageBox msgbox(labelSplash);
-        msgbox.setIcon(QMessageBox::Warning);
-        msgbox.setText(tr("The installation media is still being checked."));
-        msgbox.setInformativeText(tr("Are you sure you want to skip checking the installation media?"));
-        msgbox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
-        msgbox.setDefaultButton(QMessageBox::No);
-        if(msgbox.exec() != QMessageBox::Yes) return;
+        if (ui::QMessageBox::warning(qobject_cast<QWidget *>(parent()), tr("The installation media is still being checked."),
+            tr("Are you sure you want to skip checking the installation media?"),
+            ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) != ui::QMessageBox::Yes) return;
     }
     watcher.cancel();
     status = MProcess::STATUS_ERROR;
@@ -232,7 +228,7 @@ void CheckMD5::watcher_progressValueChanged(int progress) noexcept
     if (progress < 0) return;
     static const QString &nsplash = tr("Checking installation media.")
         + "<br/><font size=2>%1% - "_L1 + tr("Press ESC to skip.") + "</font>"_L1;
-    labelSplash->setText(nsplash.arg(progress));
+    splash.setValue(nsplash.arg(progress));
 }
 void CheckMD5::watcher_resultReadyAt(int index) noexcept
 {
@@ -267,5 +263,5 @@ void CheckMD5::watcher_finished() noexcept
 {
     logEntry = proc.log(u"Check MD5 Finished"_s, MProcess::LOG_LOG);
     proc.log(logEntry, status);
-    labelSplash->setText(oldSplashText);
+    splash.setValue(oldSplashText);
 }
