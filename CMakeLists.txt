@@ -19,17 +19,11 @@ set(GAZELLE_VERSION_TAG "" CACHE STRING
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Concurrent LinguistTools)
 set(CMAKE_AUTORCC ON)
 
-# Add QTUI library (only once, here)
-add_subdirectory(qtui)
-
-# Add wrapper library (which uses qtui but doesn't add it again)
-# We need to modify src/ui/CMakeLists.txt to not add qtui subdirectory
-add_subdirectory(src/ui)
-
 set(CMAKE_CXX_STANDARD 23)
 #set(CMAKE_CXX_SCAN_FOR_MODULES ON)
 
 qt_standard_project_setup()
+add_subdirectory(qtui)
 
 qt_wrap_ui(wizard_ui meinstall.ui)
 add_library(installer-wizard OBJECT
@@ -44,6 +38,8 @@ add_library(installer-wizard OBJECT
 	mprocess.cpp mprocess.h
 	msettings.cpp msettings.h
 	mtreeview.cpp mtreeview.h
+    src/ui/context.cpp src/ui/context.h
+    src/ui/qmessagebox.cpp src/ui/qmessagebox.h
     src/ui/formpage.cpp src/ui/formpage.h
     src/ui/qtform.cpp src/ui/qtform.h
     src/ui/tuiform.cpp src/ui/tuiform.h
@@ -62,14 +58,13 @@ target_link_libraries(minstall PRIVATE installer-wizard)
 #	TODO: add files that are C++20 modules.
 #)
 
+target_include_directories(installer-wizard PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(installer-wizard PUBLIC
 	Qt::Core
 	Qt::Gui
 	Qt::Widgets
 	Qt::Concurrent
-	ui-wrappers
 	qtui
-	ncursesw
 )
 
 if(USE_ZXCVBN)

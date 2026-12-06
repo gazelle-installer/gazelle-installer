@@ -29,10 +29,8 @@ Development Notes
 -----------------
 The installer source code is stored in a version control repository that uses branches.
 
-Run `./build.sh all` from the repository root to build the installer and its
-test programs under `_build_/`. The installer executable is
-`_build_/Release/minstall`. In Qt Creator, select the `IDE` CMake preset
-to build under `_build_/IDE/`.
+Run `./build.sh all` from the repository root to build `_build_/Release/minstall`.
+In Qt Creator, select the `IDE` CMake preset to build under `_build_/IDE/`.
 
 ### Adding a wizard page
 

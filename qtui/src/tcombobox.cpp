@@ -1,5 +1,4 @@
 #include "qtui/tcombobox.h"
-#include "qtui/application.h"
 #include <ncurses.h>
 
 namespace qtui {

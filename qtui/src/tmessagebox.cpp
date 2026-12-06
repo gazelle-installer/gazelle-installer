@@ -1,5 +1,4 @@
 #include "qtui/tmessagebox.h"
-#include "qtui/application.h"
 #include <ncurses.h>
 #include <QList>
 
@@ -186,10 +185,6 @@ TMessageBox::StandardButton TMessageBox::exec() noexcept
         keypad(stdscr, TRUE);
         mousemask(ALL_MOUSE_EVENTS, nullptr);
         curs_set(0);
-    }
-    
-    if (Application::instance()) {
-        Application::instance()->enableMouse();
     }
     
     show();
