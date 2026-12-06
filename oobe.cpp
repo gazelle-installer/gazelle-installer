@@ -23,12 +23,14 @@
 #include <utility>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QMessageBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QRegularExpression>
 #include <QTimeZone>
 #include "mprocess.h"
 #include "core.h"
@@ -39,12 +41,21 @@
 using namespace Qt::Literals::StringLiterals;
 
 Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool oem, bool modeOOBE, QObject *parent)
-    : QObject(parent), proc(mproc), core(mcore), gui(ui), oem(oem), online(modeOOBE),
+    : QObject(parent), proc(mproc), core(mcore), gui(ui),
+    computerName(u"ComputerName"_s, QCoreApplication::translate("MeInstall", "Computer name:"), QString(),
+        QCoreApplication::translate("MInstall", "Enter computer name")),
+    domain(u"Domain"_s, QCoreApplication::translate("MeInstall", "Computer domain:"),
+        QCoreApplication::translate("MeInstall", "example.dom"), QCoreApplication::translate("MInstall", "Enter domain name")),
+    samba(u"Samba"_s, QCoreApplication::translate("MeInstall", "SaMBa Server for MS Networking"), true),
+    workgroup(u"Workgroup"_s, QCoreApplication::translate("MeInstall", "Workgroup:"),
+        QCoreApplication::translate("MeInstall", "Workgroup"), QCoreApplication::translate("MInstall", "Workgroup")),
+    network{QCoreApplication::translate("MeInstall", "Computer Network Names"), {&computerName, &domain, &samba, &workgroup}},
+    oem(oem), online(modeOOBE),
     passUser(ui.textUserPass, ui.textUserPass2, 0, this), passRoot(ui.textRootPass, ui.textRootPass2, 0, this)
 {
     appConf.setSection(u"OOBE"_s);
 
-    gui.textComputerName->setText(appConf.getString(u"DefaultHostName"_s));
+    computerName.setValue(appConf.getString(u"DefaultHostName"_s));
     gui.boxRootAccount->setChecked(appConf.getBoolean(u"RootAccountDefault"_s));
 
     //hide save desktop changes checkbox, for pesky desktop environments
@@ -128,11 +139,10 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
         || QFileInfo(u"/usr/lib/systemd/system/smbd.service"_s).exists()
         || QFileInfo(u"/lib/systemd/system/smb.service"_s).exists();
     if (!hasInitSmb && !hasSystemdSmb) {
-        gui.labelComputerGroup->setEnabled(false);
-        gui.textComputerGroup->setEnabled(false);
-        gui.textComputerGroup->clear();
-        gui.checkSamba->setChecked(false);
-        gui.checkSamba->setEnabled(false);
+        workgroup.enabled = false;
+        workgroup.setValue(QString());
+        samba.enabled = false;
+        samba.setValue(false);
     }
     // check for the Samba server
     QString val;
@@ -215,10 +225,7 @@ void Oobe::manageConfig(MSettings &config) const noexcept
 
     // Network page
     config.setSection(u"Network"_s, gui.pageNetwork);
-    config.manageLineEdit(u"ComputerName"_s, gui.textComputerName);
-    config.manageLineEdit(u"Domain"_s, gui.textComputerDomain);
-    config.manageLineEdit(u"Workgroup"_s, gui.textComputerGroup);
-    config.manageCheckBox(u"Samba"_s, gui.checkSamba);
+    network.manageConfig(config);
 
     // Localization page
     config.setSection(u"Localization"_s, gui.pageLocalization);
@@ -299,7 +306,7 @@ void Oobe::process() const
             }
         }
         if (haveSamba) {
-            const bool enable = gui.checkSamba->isChecked();
+            const bool enable = samba.value().toBool();
             core.setService(u"smbd"_s, enable);
             core.setService(u"nmbd"_s, enable);
             core.setService(u"samba-ad-dc"_s, enable);
@@ -399,47 +406,26 @@ void Oobe::stashServices(bool save) const noexcept
     }
 }
 
-QWidget *Oobe::validateComputerName() const noexcept
+ui::FormError Oobe::validateNetwork()
 {
-    QMessageBox msgbox(gui.boxMain);
-    msgbox.setIcon(QMessageBox::Critical);
-
-    static const QRegularExpression nametest(u"[^0-9a-zA-Z-.]|^[.-]|[.-]$|\\.\\."_s);
-    // see if name is reasonable
-    if (gui.textComputerName->text().isEmpty()) {
-        msgbox.setText(tr("Please enter a computer name."));
-        msgbox.exec();
-        return gui.textComputerName;
-    } else if (gui.textComputerName->text().contains(nametest)) {
-        msgbox.setText(tr("The computer name contains invalid characters."));
-        msgbox.setInformativeText(tr("Please choose a different name before proceeding."));
-        msgbox.exec();
-        return gui.textComputerName;
+    static const QRegularExpression invalidName(u"[^0-9a-zA-Z-.]|^[.-]|[.-]$|\\.\\."_s);
+    const QString name = computerName.value().toString();
+    if (name.isEmpty()) return {&computerName, tr("Please enter a computer name."), {}};
+    if (name.contains(invalidName)) {
+        return {&computerName, tr("The computer name contains invalid characters."),
+            tr("Please choose a different name before proceeding.")};
     }
-    // see if name is reasonable
-    if (gui.textComputerDomain->text().isEmpty()) {
-        msgbox.setText(tr("Please enter a domain name."));
-        msgbox.exec();
-        return gui.textComputerDomain;
-    } else if (gui.textComputerDomain->text().contains(nametest)) {
-        msgbox.setText(tr("The computer domain contains invalid characters."));
-        msgbox.setInformativeText(tr("Please choose a different name before proceeding."));
-        msgbox.exec();
-        return gui.textComputerDomain;
+    const QString domainName = domain.value().toString();
+    if (domainName.isEmpty()) return {&domain, tr("Please enter a domain name."), {}};
+    if (domainName.contains(invalidName)) {
+        return {&domain, tr("The computer domain contains invalid characters."),
+            tr("Please choose a different name before proceeding.")};
     }
-
-    if (haveSamba) {
-        // see if name is reasonable
-        if (gui.textComputerGroup->text().isEmpty()) {
-            msgbox.setText(tr("Please enter a workgroup."));
-            msgbox.exec();
-            return gui.textComputerGroup;
-        }
-    } else {
-        gui.textComputerGroup->clear();
+    if (haveSamba && workgroup.enabled && workgroup.value().toString().isEmpty()) {
+        return {&workgroup, tr("Please enter a workgroup."), {}};
     }
-
-    return nullptr;
+    if (!haveSamba) workgroup.setValue(QString());
+    return {};
 }
 
 // set the computer name, can not be rerun
@@ -466,12 +452,10 @@ void Oobe::setComputerName() const
     };
     const bool archTarget = isArchTarget();
     if (haveSamba) {
-        //replaceStringInFile(PROJECTSHORTNAME + "1", textComputerName->text(), "/mnt/antiX/etc/samba/smb.conf");
-        replaceStringInFile(u"WORKGROUP"_s, gui.textComputerGroup->text(), etcpath + "/samba/smb.conf"_L1);
+        replaceStringInFile(u"WORKGROUP"_s, workgroup.value().toString(), etcpath + "/samba/smb.conf"_L1);
     }
-    //replaceStringInFile(PROJECTSHORTNAME + "1", textComputerName->text(), "/mnt/antiX/etc/hosts");
-    const QString &compname = gui.textComputerName->text();
-    const QString &domainname = gui.textComputerDomain->text();
+    const QString &compname = computerName.value().toString();
+    const QString &domainname = domain.value().toString();
     const QString hostsPath = etcpath + "/hosts"_L1;
     const QString hostEntry = domainname.isEmpty()
         ? compname

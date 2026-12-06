@@ -27,7 +27,7 @@ namespace ui { class QLabel; }
 namespace ui { class QRadioButton; }
 namespace ui { class QLineEdit; }
 namespace ui { class QComboBox; }
-namespace ui { class QSlider; }
+namespace ui { class QSlider; class QtForm; class TuiForm; }
 namespace qtui { class TButtonGroup; }
 namespace qtui { class TPushButton; }
 namespace qtui { class TLineEdit; }
@@ -80,7 +80,6 @@ private:
     int tui_focusInstallationField = 0;
     int tui_focusEncryption = 0;
     QString tui_encryptionError;
-    QString tui_networkError;
     QString tui_userError;
     QString tui_oldHomeError;
     bool tui_confirmEmptyUserPass = false;
@@ -89,7 +88,6 @@ private:
     int tui_focusBootField = 0;
     int tui_focusSwap = 0;
     int tui_focusLocalization = 0;
-    int tui_focusNetwork = 0;
     int tui_focusUserAccounts = 0;
     int tui_focusServices = 0;
     int tui_focusOldHome = 0;
@@ -189,14 +187,8 @@ private:
     class ui::QLabel *tui_labelTipsInfo = nullptr;
     class ui::QCheckBox *tui_checkTipsReboot = nullptr;
 
-    // TUI wrapper widgets for pageNetwork
-    class ui::QLabel *tui_labelComputerName = nullptr;
-    class ui::QLabel *tui_labelComputerDomain = nullptr;
-    class ui::QLineEdit *tui_textComputerName = nullptr;
-    class ui::QLineEdit *tui_textComputerDomain = nullptr;
-    class ui::QLabel *tui_labelComputerGroup = nullptr;
-    class ui::QLineEdit *tui_textComputerGroup = nullptr;
-    class ui::QCheckBox *tui_checkSamba = nullptr;
+    ui::QtForm *networkGui = nullptr;
+    ui::TuiForm *networkTui = nullptr;
 
     // TUI wrapper widgets for pageBoot
     class ui::QLabel *tui_labelBootTitle = nullptr;
@@ -242,7 +234,7 @@ private:
     bool tui_replaceScanning = false;
     bool tui_replaceScanPending = false;
     bool tui_exitRequested = false;
-    bool tui_localizationInitialized = false;
+    bool configurationLoaded = false;
     int tui_spinnerTick = 0;
     bool tui_installStarting = false;
     int tui_installStartTicks = 0;
@@ -350,7 +342,6 @@ private:
     void setupPageUserAccountsTUI() noexcept;
     void setupPageOldHomeTUI() noexcept;
     void setupPageTipsTUI() noexcept;
-    void setupPageNetworkTUI() noexcept;
     void setupPageBootTUI() noexcept;
     void setupPageLocalizationTUI() noexcept;
     void setupPageServicesTUI() noexcept;
@@ -370,7 +361,6 @@ private:
     void renderPageUserAccounts() noexcept;
     void renderPageOldHome() noexcept;
     void renderPageTips() noexcept;
-    void renderPageNetwork() noexcept;
     void renderPageBoot() noexcept;
     void renderPageLocalization() noexcept;
     void renderPageServices() noexcept;

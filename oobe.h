@@ -26,6 +26,7 @@
 #include <QStringList>
 #include "ui_meinstall.h"
 #include "passedit.h"
+#include "src/ui/formpage.h"
 
 class Oobe : public QObject
 {
@@ -39,7 +40,8 @@ public:
     void process() const;
     void stashServices(bool save) const noexcept;
     void setService(const QString &service, bool enabled) const;
-    QWidget *validateComputerName() const noexcept;
+    const ui::FormPage &networkPage() const { return network; }
+    ui::FormError validateNetwork();
     QWidget *validateUserInfo(bool automatic) const noexcept;
     // Slots
     void userPassValidationChanged() const noexcept;
@@ -49,6 +51,11 @@ private:
     class MProcess &proc;
     class Core &core;
     Ui::MeInstall &gui;
+    ui::FormField computerName;
+    ui::FormField domain;
+    ui::FormField samba;
+    ui::FormField workgroup;
+    const ui::FormPage network;
     bool haveSamba = false;
     bool oem = false;
     bool online = false;

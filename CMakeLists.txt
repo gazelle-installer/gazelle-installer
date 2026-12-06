@@ -43,6 +43,9 @@ qt_add_executable(minstall
 	mprocess.cpp mprocess.h
 	msettings.cpp msettings.h
 	mtreeview.cpp mtreeview.h
+    src/ui/formpage.cpp src/ui/formpage.h
+    src/ui/qtform.cpp src/ui/qtform.h
+    src/ui/tuiform.cpp src/ui/tuiform.h
 	oobe.cpp oobe.h
 	partman.cpp partman.h
 	passedit.cpp passedit.h

@@ -49,6 +49,8 @@
 
 #include "msettings.h"
 #include "ui/context.h"
+#include "ui/qtform.h"
+#include "ui/tuiform.h"
 #include "ui/qcheckbox.h"
 #include "ui/qlabel.h"
 #include "ui/qradiobutton.h"
@@ -173,7 +175,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
         setupPageConfirmTUI();
         setupPageBootTUI();
         setupPageSwapTUI();
-        setupPageNetworkTUI();
         setupPageLocalizationTUI();
         setupPageServicesTUI();
         setupPageUserAccountsTUI();
@@ -287,7 +288,7 @@ bool MInstall::tuiWantsEsc() const noexcept
         return (tui_focusSwap == 1 || tui_focusSwap == 2 || tui_focusSwap == 6 || tui_focusSwap == 8);
     }
     if (currentPageIndex == Step::NETWORK) {
-        return (tui_focusNetwork >= 0 && tui_focusNetwork <= 2);
+        return networkTui && networkTui->editingText();
     }
     if (currentPageIndex == Step::USER_ACCOUNTS) {
         return (tui_focusUserAccounts == 0 || tui_focusUserAccounts == 1 || tui_focusUserAccounts == 2
@@ -622,6 +623,12 @@ void MInstall::startup()
     connect(gui.pushSetKeyboard, &QPushButton::clicked, this, &MInstall::runKeyboardSetup);
 
     oobe = new Oobe(proc, core, gui, appConf, oem, modeOOBE, this);
+    if (ui::Context::isTUI()) {
+        networkTui = new ui::TuiForm(oobe->networkPage(), this);
+    } else {
+        networkGui = new ui::QtForm(oobe->networkPage(), gui.pageNetwork);
+        gui.networkLayout->addWidget(networkGui);
+    }
 
     if (modeOOBE) loadConfig(2);
     else {
@@ -913,6 +920,7 @@ void MInstall::loadConfig(int stage) noexcept
         partman->loadConfig(config);
         crypto->manageConfig(config);
     } else if (stage == 2) {
+        configurationLoaded = true;
         if (!modeOOBE) {
             bootman->manageConfig(config);
             swapman->manageConfig(config);
@@ -1136,10 +1144,21 @@ int MInstall::showPage(int curr, int next) noexcept
     } else if (curr == Step::SWAP && next > curr) {
         return oem ? Step::TIPS : Step::NETWORK;
     } else if (curr == Step::NETWORK) {
-        if(next > curr) {
-            if (ui::Context::isGUI() && oobe) {
-                nextFocus = oobe->validateComputerName();
-                if (nextFocus) return curr;
+        if (next > curr) {
+            if (!oobe) return curr;
+            const ui::FormError error = oobe->validateNetwork();
+            if (error.field) {
+                if (networkTui) {
+                    networkTui->showError(error);
+                } else {
+                    nextFocus = networkGui->editorFor(error.field);
+                    QMessageBox msgbox(this);
+                    msgbox.setIcon(QMessageBox::Critical);
+                    msgbox.setText(error.message);
+                    msgbox.setInformativeText(error.detail);
+                    msgbox.exec();
+                }
+                return curr;
             }
         } else { // Backward
             return modeOOBE ? Step::TERMS : Step::SWAP;
@@ -1504,6 +1523,12 @@ void MInstall::gotoPage(int next) noexcept
     int curr = ui::Context::isGUI() ? gui.widgetStack->currentIndex() : currentPageIndex;
     next = showPage(curr, next);
 
+    if (ui::Context::isTUI() && oobe && !configurationLoaded
+        && (next == Step::NETWORK || next == Step::LOCALIZATION)) {
+        loadConfig(2);
+    }
+    if (networkTui && curr != next) networkTui->clearError();
+
     // Track current page for TUI rendering
     currentPageIndex = next;
 
@@ -1541,10 +1566,6 @@ void MInstall::gotoPage(int next) noexcept
             tui_replaceScanPending = true;
             tui_focusReplace = 0;
         }
-    }
-    if (ui::Context::isTUI() && next == Step::LOCALIZATION && !tui_localizationInitialized) {
-        loadConfig(2);
-        tui_localizationInitialized = true;
     }
 
     if (ui::Context::isGUI()) {
@@ -2065,69 +2086,6 @@ void MInstall::setupPageConfirmTUI() noexcept
         "the actions of the installation process.\n\n"
         "Press ENTER to begin installation or Backspace to go back."));
     tui_labelConfirmInfo->show();
-}
-
-void MInstall::setupPageNetworkTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageNetwork...";
-
-    // Label for Computer Name
-    tui_labelComputerName = new ui::QLabel();
-    tui_labelComputerName->setPosition(3, 2);
-    tui_labelComputerName->setText(gui.labelComputerName->text());
-    tui_labelComputerName->show();
-
-    // LineEdit for Computer Name
-    tui_textComputerName = new ui::QLineEdit();
-    tui_textComputerName->setPosition(3, 20);
-    tui_textComputerName->setWidth(30);
-    tui_textComputerName->setPlaceholderText(tr("Enter computer name"));
-    tui_textComputerName->show();
-    tui_textComputerName->setFocus();
-    tui_textComputerName->setText(gui.textComputerName->text());
-
-    // Label for Domain
-    tui_labelComputerDomain = new ui::QLabel();
-    tui_labelComputerDomain->setPosition(5, 2);
-    tui_labelComputerDomain->setText(gui.labelComputerDomain->text());
-    tui_labelComputerDomain->show();
-
-    // LineEdit for Domain
-    tui_textComputerDomain = new ui::QLineEdit();
-    tui_textComputerDomain->setPosition(5, 20);
-    tui_textComputerDomain->setWidth(30);
-    tui_textComputerDomain->setPlaceholderText(tr("Enter domain name"));
-    tui_textComputerDomain->show();
-    tui_textComputerDomain->setText(gui.textComputerDomain->text());
-
-    // Label for Workgroup
-    tui_labelComputerGroup = new ui::QLabel();
-    tui_labelComputerGroup->setPosition(7, 2);
-    tui_labelComputerGroup->setText(gui.labelComputerGroup->text());
-    tui_labelComputerGroup->show();
-
-    // LineEdit for Workgroup
-    tui_textComputerGroup = new ui::QLineEdit();
-    tui_textComputerGroup->setPosition(7, 20);
-    tui_textComputerGroup->setWidth(30);
-    tui_textComputerGroup->setPlaceholderText(tr("Workgroup"));
-    tui_textComputerGroup->show();
-    tui_textComputerGroup->setText(gui.textComputerGroup->text());
-
-    // Samba checkbox
-    tui_checkSamba = new ui::QCheckBox();
-    tui_checkSamba->setPosition(9, 2);
-    tui_checkSamba->setText(gui.checkSamba->text());
-    tui_checkSamba->show();
-    tui_checkSamba->setChecked(gui.checkSamba->isChecked());
-    tui_checkSamba->setEnabled(gui.checkSamba->isEnabled());
-    if (tui_labelComputerGroup) tui_labelComputerGroup->setEnabled(gui.textComputerGroup->isEnabled());
-    if (tui_textComputerGroup) tui_textComputerGroup->setEnabled(gui.textComputerGroup->isEnabled());
-    tui_networkError.clear();
 }
 
 void MInstall::setupPageBootTUI() noexcept
@@ -3156,84 +3114,6 @@ void MInstall::renderPageBoot() noexcept
             tuiWidget->renderPopup();
         }
     }
-}
-
-void MInstall::renderPageNetwork() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    if (tui_checkSamba) {
-        tui_checkSamba->setChecked(gui.checkSamba->isChecked());
-        tui_checkSamba->setEnabled(gui.checkSamba->isEnabled());
-    }
-    if (tui_labelComputerGroup) tui_labelComputerGroup->setEnabled(gui.textComputerGroup->isEnabled());
-    if (tui_textComputerGroup) tui_textComputerGroup->setEnabled(gui.textComputerGroup->isEnabled());
-
-    // Render labels
-    if (tui_labelComputerName) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelComputerName->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_labelComputerDomain) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelComputerDomain->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Render line edits (sync from GUI when unfocused, or when TUI text is still empty)
-    if (tui_textComputerName && (tui_focusNetwork != 0 || tui_textComputerName->text().isEmpty())) {
-        tui_textComputerName->setText(gui.textComputerName->text());
-    }
-    if (tui_textComputerName) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textComputerName->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_textComputerDomain && (tui_focusNetwork != 1 || tui_textComputerDomain->text().isEmpty())) {
-        tui_textComputerDomain->setText(gui.textComputerDomain->text());
-    }
-    if (tui_textComputerDomain) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textComputerDomain->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_labelComputerGroup) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelComputerGroup->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textComputerGroup && (tui_focusNetwork != 2 || tui_textComputerGroup->text().isEmpty())) {
-        tui_textComputerGroup->setText(gui.textComputerGroup->text());
-    }
-    if (tui_textComputerGroup) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textComputerGroup->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_checkSamba) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkSamba->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Instructions
-    if (!tui_networkError.isEmpty()) {
-        mvprintw(11, 2, "%s", tui_networkError.toUtf8().constData());
-    }
-    mvprintw(12, 2, "TAB to switch fields, SPACE to toggle, ENTER to continue");
 }
 
 void MInstall::renderPageLocalization() noexcept
@@ -4323,7 +4203,7 @@ void MInstall::renderCurrentPage() noexcept
     } else if (currentPageIndex == Step::SWAP) {
         renderPageSwap();
     } else if (currentPageIndex == Step::NETWORK) {
-        renderPageNetwork();
+        if (networkTui) networkTui->render();
     } else if (currentPageIndex == Step::LOCALIZATION) {
         renderPageLocalization();
     } else if (currentPageIndex == Step::SERVICES) {
@@ -5369,102 +5249,13 @@ void MInstall::handleInput(int key) noexcept
         ensureFocus();
         applyFocus();
     } else if (currentPageIndex == Step::NETWORK) {
-        qtui::TLineEdit* fields[3] = {nullptr, nullptr, nullptr};
-        qtui::TCheckBox* samba = nullptr;
-
-        if (tui_textComputerName) {
-            fields[0] = dynamic_cast<qtui::TLineEdit*>(tui_textComputerName->tuiWidget());
-        }
-        if (tui_textComputerDomain) {
-            fields[1] = dynamic_cast<qtui::TLineEdit*>(tui_textComputerDomain->tuiWidget());
-        }
-        if (tui_textComputerGroup) {
-            fields[2] = dynamic_cast<qtui::TLineEdit*>(tui_textComputerGroup->tuiWidget());
-        }
-        if (tui_checkSamba) {
-            samba = dynamic_cast<qtui::TCheckBox*>(tui_checkSamba->tuiWidget());
-        }
-
-        auto isFocusable = [&](int index) -> bool {
-            if (index >= 0 && index < 3) {
-                return fields[index] && fields[index]->isEnabled();
-            }
-            if (index == 3) {
-                return samba && samba->isEnabled();
-            }
-            return false;
-        };
-
-        auto moveFocus = [&](int delta) {
-            int idx = tui_focusNetwork;
-            for (int i = 0; i < 4; ++i) {
-                idx = (idx + delta + 4) % 4;
-                if (isFocusable(idx)) {
-                    tui_focusNetwork = idx;
-                    break;
-                }
-            }
-        };
-
-        const bool focusIsEdit = (tui_focusNetwork >= 0 && tui_focusNetwork <= 2);
-        if (key != '\n' && key != KEY_ENTER && key != TUI_KEY_ALT_LEFT) {
-            tui_networkError.clear();
-        }
-
-        if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !focusIsEdit)) {
+        if (!networkTui) return;
+        if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !networkTui->editingText())) {
             gotoPage(currentPageIndex - 1);
-            return;
-        } else if (key == 27 && focusIsEdit) {
-            moveFocus(1);
-            return;
-        } else if (key == '\t' || key == KEY_DOWN) {
-            moveFocus(1);
-        } else if (key == KEY_UP) {
-            moveFocus(-1);
-        } else if (key == ' ' && tui_focusNetwork == 3 && samba) {
-            samba->toggle();
-            gui.checkSamba->setChecked(samba->isChecked());
         } else if (key == '\n' || key == KEY_ENTER) {
-            static const QRegularExpression nametest(u"[^0-9a-zA-Z-.]|^[.-]|[.-]$|\\.\\."_s);
-            if (gui.textComputerName->text().isEmpty()) {
-                tui_networkError = tr("Please enter a computer name.");
-                tui_focusNetwork = 0;
-            } else if (gui.textComputerName->text().contains(nametest)) {
-                tui_networkError = tr("The computer name contains invalid characters.");
-                tui_focusNetwork = 0;
-            } else if (gui.textComputerDomain->text().isEmpty()) {
-                tui_networkError = tr("Please enter a domain name.");
-                tui_focusNetwork = 1;
-            } else if (gui.textComputerDomain->text().contains(nametest)) {
-                tui_networkError = tr("The computer domain contains invalid characters.");
-                tui_focusNetwork = 1;
-            } else if (gui.textComputerGroup->isEnabled() && gui.textComputerGroup->text().isEmpty()) {
-                tui_networkError = tr("Please enter a workgroup.");
-                tui_focusNetwork = 2;
-            } else {
-                if (!gui.textComputerGroup->isEnabled()) {
-                    gui.textComputerGroup->clear();
-                }
-                gotoPage(currentPageIndex + 1);
-            }
-        } else if (tui_focusNetwork < 3 && fields[tui_focusNetwork]) {
-            fields[tui_focusNetwork]->handleKey(key);
-            if (tui_focusNetwork == 0) gui.textComputerName->setText(fields[0]->text());
-            if (tui_focusNetwork == 1) gui.textComputerDomain->setText(fields[1]->text());
-            if (tui_focusNetwork == 2) gui.textComputerGroup->setText(fields[2]->text());
-        }
-
-        if (!isFocusable(tui_focusNetwork)) {
-            moveFocus(1);
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (fields[i]) {
-                fields[i]->setFocus(i == tui_focusNetwork);
-            }
-        }
-        if (samba) {
-            samba->setFocus(tui_focusNetwork == 3);
+            gotoPage(currentPageIndex + 1);
+        } else {
+            networkTui->handleKey(key);
         }
     } else if (currentPageIndex == Step::LOCALIZATION) {
         // pageLocalization: TAB to switch controls, UP/DOWN to select items
@@ -6277,43 +6068,7 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
 
         applyFocus();
     } else if (currentPageIndex == Step::NETWORK) {
-        qtui::TLineEdit* fields[3] = {nullptr, nullptr, nullptr};
-        qtui::TCheckBox* samba = nullptr;
-
-        if (tui_textComputerName) {
-            fields[0] = dynamic_cast<qtui::TLineEdit*>(tui_textComputerName->tuiWidget());
-        }
-        if (tui_textComputerDomain) {
-            fields[1] = dynamic_cast<qtui::TLineEdit*>(tui_textComputerDomain->tuiWidget());
-        }
-        if (tui_textComputerGroup) {
-            fields[2] = dynamic_cast<qtui::TLineEdit*>(tui_textComputerGroup->tuiWidget());
-        }
-        if (tui_checkSamba) {
-            samba = dynamic_cast<qtui::TCheckBox*>(tui_checkSamba->tuiWidget());
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (fields[i] && fields[i]->handleMouse(mouseY, mouseX)) {
-                tui_focusNetwork = i;
-                tui_networkError.clear();
-                break;
-            }
-        }
-        if (samba && samba->handleMouse(mouseY, mouseX)) {
-            tui_focusNetwork = 3;
-            gui.checkSamba->setChecked(samba->isChecked());
-            tui_networkError.clear();
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (fields[i]) {
-                fields[i]->setFocus(i == tui_focusNetwork);
-            }
-        }
-        if (samba) {
-            samba->setFocus(tui_focusNetwork == 3);
-        }
+        if (networkTui) networkTui->handleMouse(mouseY, mouseX);
     } else if (currentPageIndex == Step::LOCALIZATION) {
         qtui::TComboBox* combos[3] = {nullptr, nullptr, nullptr};
         qtui::TCheckBox* localClock = nullptr;
