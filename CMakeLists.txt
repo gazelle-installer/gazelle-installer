@@ -98,8 +98,9 @@ target_compile_definitions(installer-wizard PUBLIC
 
 set_target_properties(installer-wizard minstall PROPERTIES AUTOUIC OFF)
 
-include(CTest)
+option(BUILD_TESTING "Build the wizard navigation tests" OFF)
 if(BUILD_TESTING)
+    enable_testing()
     add_executable(test-wizard tests/wizard.cpp)
     set_target_properties(test-wizard PROPERTIES AUTOUIC OFF)
     target_link_libraries(test-wizard PRIVATE installer-wizard)

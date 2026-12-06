@@ -59,7 +59,8 @@ field order, default or rule, start with the module below.
 3. Register the page in `MInstall::registerPages()`. An ordinary form needs
    only `.page`. Network adds a validator. Services uses entry and exit callbacks
    to accept or discard edits. The registry builds the appropriate view and
-   handles navigation for both frontends.
+   handles navigation for both frontends. Add the page title to
+   `checkPageTitles()` in `tests/wizard.cpp` and cover any new navigation branch.
 
 The standard renderers handle text, masked passwords, numbers, checkboxes,
 choices, actions, documents and read-only trees. The partition editor has
@@ -68,8 +69,13 @@ same partition checks and display the resulting plan on Confirmation.
 
 Preview a page with `minstall --pretend --test-page network`. Add `--tui`
 for the terminal interface. Use disposable storage for end-to-end installation
-tests. Run `ctest --preset default` after building to check page registration
-and Next/Back navigation in Qt and TUI.
+tests. To check page registration and navigation in Qt and TUI, run:
+
+```sh
+cmake --preset default -DBUILD_TESTING=ON
+cmake --build --preset default --target test-wizard
+ctest --preset default
+```
 
 ### Master branch
 The master branch is for the newest installer. Code in this branch is in a working state, and is for the latest stable MX Linux and antiX Linux release.\

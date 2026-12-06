@@ -2,6 +2,7 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QLabel>
 #include <QTemporaryDir>
 #include <cstdio>
 
@@ -17,6 +18,30 @@ static void writeFixture(const QString &path, const QByteArray &contents)
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size())
         qFatal("Could not write fixture %s", qPrintable(path));
+}
+
+// Check the visible content as well as the stack slot. The two frontends use the same registry.
+static void checkPageTitles(QStackedWidget *stack)
+{
+    const QMap<Step, QString> titles{
+        {Step::TERMS, "Terms of Use"}, {Step::INSTALLATION, "Select type of installation"},
+        {Step::REPLACE, "Replace an existing installation"}, {Step::PARTITIONS, "Choose partitions"},
+        {Step::ENCRYPTION, "Encryption options"}, {Step::CONFIRM, "Installation Confirmation"},
+        {Step::BOOT, "Boot Loader"}, {Step::SWAP, "Swap"}, {Step::SERVICES, "Common Services to Enable"},
+        {Step::NETWORK, "Computer Network Names"}, {Step::LOCALIZATION, "Localization Defaults"},
+        {Step::USER, "Default User Account"}, {Step::OLDHOME, "Existing Home Directory"},
+        {Step::TIPS, "Tips"}, {Step::END, "Installation complete"},
+    };
+    if (titles.size() + 1 != stack->count()) qFatal("Missing expected page title");
+    if (!stack->widget(Step::SPLASH)->findChild<QLabel *>(QString(), Qt::FindDirectChildrenOnly))
+        qFatal("Missing Splash banner");
+    for (auto it = titles.cbegin(); it != titles.cend(); ++it) {
+        auto *page = stack->widget(it.key());
+        auto *box = qobject_cast<QGroupBox *>(page); // The custom partition editor is itself a group box.
+        if (!box) box = page->findChild<QGroupBox *>(QString(), Qt::FindDirectChildrenOnly);
+        if (!box || box->title() != it.value())
+            qFatal("%s should display '%s'", qPrintable(page->objectName()), qPrintable(it.value()));
+    }
 }
 
 int main(int argc, char **argv)
@@ -70,6 +95,8 @@ int main(int argc, char **argv)
             if (stack->widget(i)->objectName() != "page" + name)
                 qFatal("Expected %s at stack position %d", qPrintable(name), i);
         }
+
+        if (!tui && mode == "regular") checkPageTitles(stack);
 
         auto expect = [&](Step step) {
             if (stack->currentIndex() != step || window.getCurrentPage() != step)
