@@ -25,6 +25,7 @@
 #include <QObject>
 #include <QCommandLineParser>
 #include "ui_meinstall.h"
+#include "ui/formpage.h"
 
 class BootMan : public QObject
 {
@@ -32,20 +33,20 @@ class BootMan : public QObject
     class MProcess &proc;
     class Core &core;
     Ui::MeInstall &gui;
-    QWidget *master;
+    ui::FormField installGrub, target, location, hostSpecific;
+    ui::FormPage page;
+    QList<ui::FormChoice> bootLocations(const QString &type) const;
+    void updateTarget();
     class PartMan &partman;
     QString loaderID, loaderLabel;
     bool installFromRootDevice, removeNoSplash;
     bool brave;
     void selectBootMain() noexcept;
-    // Slots
-    void chosenBootMBR() noexcept;
-    void chosenBootPBR() noexcept;
-    void chosenBootESP(bool checked) noexcept;
 public:
     BootMan(class MProcess &mproc, class Core &mcore, class PartMan &pman, Ui::MeInstall &ui,
         class MIni &appConf, const QCommandLineParser &appArgs, QObject *parent = nullptr) noexcept;
     void manageConfig(class MSettings &config) noexcept;
+    const ui::FormPage &bootPage() const { return page; }
     void buildBootLists() noexcept;
     void install(const QStringList &cmdextra = {});
 };

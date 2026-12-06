@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QRadioButton>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QTreeWidget>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -80,11 +81,28 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
         } else if (field->dropdown) {
             auto *combo = new ::QComboBox(group);
             bindComboBox(field, combo);
-            rows->addRow(field->label, combo);
+            auto *label = new ::QLabel(field->label, group);
+            label->setBuddy(combo);
+            rows->addRow(label, combo);
             auto highlight = [combo](bool invalid) { combo->setStyleSheet(invalid ? MSettings::badWidgetStyle() : QString()); };
             highlight(field->hasConfigError());
             connect(field, &FormField::configErrorChanged, combo, highlight);
             editor = combo;
+        } else if (field->isNumber()) {
+            auto *spin = new QSpinBox(group);
+            auto sync = [spin, field] {
+                const QSignalBlocker block(spin);
+                spin->setRange(field->minimum, field->maximum);
+                spin->setValue(field->value().toInt());
+            };
+            sync();
+            spin->setSuffix(field->suffix);
+            spin->setSingleStep(field->singleStep);
+            connect(field, &FormField::rangeChanged, spin, sync);
+            connect(field, &FormField::valueChanged, spin, sync);
+            connect(spin, &QSpinBox::valueChanged, field, &FormField::setValue);
+            rows->addRow(field->label, spin);
+            editor = spin;
         } else if (field->isCheckBox()) {
             auto *check = new ::QCheckBox(field->label, group);
             check->setChecked(field->value().toBool());
@@ -107,13 +125,20 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
                 if (edit->text() != text) edit->setText(text);
             });
             rows->addRow(field->label, edit);
-            auto *label = rows->labelForField(edit);
-            label->setEnabled(field->enabled);
-            connect(field, &FormField::enabledChanged, label, &QWidget::setEnabled);
             editor = edit;
         }
         editor->setEnabled(field->enabled);
         editor->setToolTip(field->description);
+        if (auto *label = qobject_cast<::QLabel *>(rows->labelForField(editor))) {
+            if (!field->activate) connect(field, &FormField::labelChanged, label, &::QLabel::setText);
+            label->setEnabled(field->enabled);
+            connect(field, &FormField::enabledChanged, label, &QWidget::setEnabled);
+        }
+        if (field->isNumber()) {
+            auto highlight = [editor](bool invalid) { editor->setStyleSheet(invalid ? MSettings::badWidgetStyle() : QString()); };
+            highlight(field->hasConfigError());
+            connect(field, &FormField::configErrorChanged, editor, highlight);
+        }
         connect(field, &FormField::enabledChanged, editor, &QWidget::setEnabled);
         editors.insert(field, editor);
     }
@@ -140,7 +165,11 @@ void QtForm::addChoices(FormField *field, QFormLayout *rows)
         auto *radio = new ::QRadioButton(choice.label, this);
         buttons->addButton(radio, i);
         radio->setChecked(field->value().toString() == choice.value);
-        radio->setEnabled(field->enabled);
+        auto updateEnabled = [field, radio, i] { radio->setEnabled(field->enabled && field->choices.at(i).enabled); };
+        updateEnabled();
+        radio->setToolTip(choice.tooltip);
+        connect(field, &FormField::optionsChanged, radio, updateEnabled);
+        connect(field, &FormField::enabledChanged, radio, updateEnabled);
         auto highlight = [radio](bool invalid) {
             radio->setStyleSheet(invalid ? MSettings::badWidgetStyle() : QString());
         };

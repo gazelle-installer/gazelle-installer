@@ -21,6 +21,7 @@
 
 #include <QObject>
 #include "ui_meinstall.h"
+#include "ui/formpage.h"
 
 class SwapMan : public QObject
 {
@@ -31,7 +32,11 @@ class SwapMan : public QObject
     Ui::MeInstall &gui;
     bool checkSwapFileBox = true;
     bool checkZramSwapBox = false;
-    bool setupBounds() noexcept;
+    ui::FormField swapFile, path, size, reset, hibernate, zram, zramMode, percent, fixedSize;
+    ui::FormPage page;
+    bool validLocation = false;
+    void setupBounds();
+    void updateZram();
     // Slots
     void sizeResetClicked() noexcept;
     void spinSizeChanged(int i) noexcept;
@@ -43,7 +48,8 @@ public:
         Ui::MeInstall &ui, class MIni &appConf, QObject *parent = nullptr) noexcept;
     void manageConfig(class MSettings &config) noexcept;
     void setupDefaults() noexcept;
-    bool updateBounds() noexcept;
+    const ui::FormPage &swapPage() const { return page; }
+    void selectSwapFile(bool enabled, bool hibernation);
     void install(QStringList &cmdboot_out);
     void setupZRam() const;
     static long long recommended(bool hibernation) noexcept;

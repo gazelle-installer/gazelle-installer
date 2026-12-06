@@ -42,6 +42,8 @@ class AutoPart : public QObject
     // Layout Builder
     class QCheckBox *checkSnapshot = nullptr;
     bool inBuilder = false;
+signals:
+    void swapRequested(bool enabled, bool hibernate);
 public:
     AutoPart(class MProcess &mproc, class Core &mcore, class PartMan *pman,
         Ui::MeInstall &ui, MIni &appConf, QObject *parent = nullptr) noexcept;

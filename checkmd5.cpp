@@ -71,8 +71,9 @@ void CheckMD5::wait()
 void CheckMD5::halt(bool silent) noexcept
 {
     if (!silent && !watcher.isCanceled()) {
-        if (ui::QMessageBox::warning(qobject_cast<QWidget *>(parent()), tr("The installation media is still being checked."),
-            tr("Are you sure you want to skip checking the installation media?"),
+        if (ui::QMessageBox::warning(qobject_cast<QWidget *>(parent()), tr("Warning"),
+            tr("The installation media is still being checked.") + "\n\n"_L1
+                + tr("Are you sure you want to skip checking the installation media?"),
             ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) != ui::QMessageBox::Yes) return;
     }
     watcher.cancel();

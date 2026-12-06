@@ -12,6 +12,9 @@ namespace ui {
 struct FormChoice {
     QString value;
     QString label;
+    QString tooltip{};
+    QString icon{};
+    bool enabled = true;
 };
 
 class FormField : public QObject
@@ -28,8 +31,15 @@ public:
     int choiceIndex(const QString &value) const;
     std::function<void()> activate{};
     int functionKey = 0;
+    QChar shortcut{};
+    FormField(const QString &key, const QString &label, int initial, int minimum, int maximum, const QString &suffix);
+    bool isNumber() const { return current.metaType().id() == QMetaType::Int; }
+    int minimum = 0, maximum = 0, singleStep = 1;
+    QString suffix;
+    void setRange(int low, int high);
     const QString key;
-    const QString label;
+    QString label;
+    void setLabel(const QString &text);
     const QString placeholder;
     QString group;
     QString description;
@@ -39,6 +49,7 @@ public:
     void setEnabled(bool enable);
     int passwordLimit = 0;
     bool isCheckBox() const { return current.metaType().id() == QMetaType::Bool; }
+    void manageConfig(MSettings &config);
     const QVariant &value() const { return current; }
     void setValue(const QVariant &value);
     bool hasConfigError() const { return configError; }
@@ -48,6 +59,8 @@ signals:
     void valueChanged(const QVariant &value);
     void enabledChanged(bool enabled);
     void optionsChanged();
+    void rangeChanged();
+    void labelChanged(const QString &label);
     void configErrorChanged(bool invalid);
 
 private:
@@ -86,6 +99,7 @@ struct FormPage {
     QString terminalHint{};
     const FormField *initialFocus = nullptr;
     const FormField *missingChoice() const;
+    std::function<FormError()> checkInput{};
     FormError inputError() const;
 
     void manageConfig(MSettings &config) const;

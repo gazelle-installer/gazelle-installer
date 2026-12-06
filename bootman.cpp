@@ -29,12 +29,22 @@
 #include "msettings.h"
 #include "partman.h"
 #include "bootman.h"
+#include "wizardsteps.h"
 
 using namespace Qt::Literals::StringLiterals;
 
 BootMan::BootMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui,
     MIni &appConf, const QCommandLineParser &appArgs, QObject *parent) noexcept
-    : QObject(parent), proc(mproc), core(mcore), gui(ui), partman(pman)
+    : QObject(parent), proc(mproc), core(mcore), gui(ui),
+      installGrub(u"Install"_s, QCoreApplication::translate("MeInstall", "Install GRUB for Linux and Windows"), true),
+      target(u"TargetType"_s, QCoreApplication::translate("MeInstall", "Location to install on:"),
+          {{u"MBR"_s, QCoreApplication::translate("MeInstall", "MBR"), QCoreApplication::translate("MeInstall", "Master Boot Record")},
+           {u"PBR"_s, QCoreApplication::translate("MeInstall", "PBR"), QCoreApplication::translate("MeInstall", "Partition Boot Record")},
+           {u"ESP"_s, QCoreApplication::translate("MeInstall", "ESP"), QCoreApplication::translate("MeInstall", "EFI System Partition"), {}, false}}),
+      location(u"Location"_s, tr("System boot disk:"), QString()),
+      hostSpecific(u"HostSpecific"_s, QCoreApplication::translate("MeInstall", "Generate host-specific initramfs image"), false),
+      page{QCoreApplication::translate("MInstall", "Boot Loader"), {&installGrub, &target, &location, &hostSpecific}},
+      partman(pman)
 {
     appConf.setSection(u"Storage"_s);
     installFromRootDevice = appConf.getBoolean(u"InstallFromRootDevice"_s);
@@ -44,23 +54,29 @@ BootMan::BootMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui,
     loaderID = appConf.getString(u"ShortName"_s);
     loaderLabel = appConf.getString(u"Name"_s);
     brave = appArgs.isSet(u"brave"_s);
-
-    connect(gui.radioBootMBR, &QRadioButton::toggled, this, &BootMan::chosenBootMBR);
-    connect(gui.radioBootPBR, &QRadioButton::toggled, this, &BootMan::chosenBootPBR);
-    connect(gui.radioBootESP, &QRadioButton::toggled, this, &BootMan::chosenBootESP);
+    page.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Install GRUB for Linux and Windows") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "%1 uses the GRUB bootloader to boot %1 and Microsoft Windows.").arg(loaderLabel) + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "By default GRUB is installed in the Master Boot Record (MBR) or ESP (EFI System Partition for 64-bit UEFI boot systems) of your boot drive and replaces the boot loader you were using before. This is normal.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "If you choose to install GRUB to Partition Boot Record (PBR) instead, then GRUB will be installed at the beginning of the specified partition. This option is for experts only.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "If you uncheck the Install GRUB box, GRUB will not be installed at this time. This option is for experts only.") + "</p>"_L1
+        "<p>"_L1 + QCoreApplication::translate("MInstall", "Generate host-specific initramfs will try to create an initramfs tailored for the particular device rather than a generic all-purpose initramfs. This option is for experts only.") + "</p>"_L1;
+    location.dropdown = true;
+    location.requiredMessage = tr("Select a boot device.");
+    connect(&target, &ui::FormField::valueChanged, this, &BootMan::updateTarget);
+    connect(&installGrub, &ui::FormField::valueChanged, this, [this] {
+        target.setEnabled(installGrub.value().toBool());
+        location.setEnabled(target.enabled && target.value() != "ESP"_L1);
+        hostSpecific.setEnabled(target.enabled);
+    });
 }
 
 void BootMan::manageConfig(MSettings &config) noexcept
 {
-    config.setSection(u"GRUB"_s, gui.pageBoot);
-    config.manageGroupCheckBox(u"Install"_s, gui.boxBoot);
-    static constexpr const char *grubChoices[] = {"MBR", "PBR", "ESP"};
-    QRadioButton *const grubRadios[] = {gui.radioBootMBR, gui.radioBootPBR, gui.radioBootESP};
-    config.manageRadios(u"TargetType"_s, 3, grubChoices, grubRadios);
-    if (!gui.radioBootESP->isChecked()) {
-        config.manageComboBox(u"Location"_s, gui.comboBoot, true);
-    }
-    config.manageCheckBox(u"HostSpecific"_s, gui.checkBootHostSpecific);
+    config.setSection(u"GRUB"_s, gui.widgetStack->widget(Wizard::BOOT));
+    installGrub.manageConfig(config);
+    target.manageConfig(config);
+    if (target.value() != "ESP"_L1) location.manageConfig(config);
+    hostSpecific.manageConfig(config);
 }
 
 void BootMan::selectBootMain() noexcept
@@ -69,61 +85,34 @@ void BootMan::selectBootMain() noexcept
     if (!device) {
         device = partman.findByMount(u"/"_s);
     }
-    if (!device) {
-        if (gui.comboBoot->count() > 0) {
-            gui.comboBoot->setCurrentIndex(0);
-        }
-        return;
-    }
-
+    if (!device) return;
     if (device->origin) device = device->origin;
     while (device && device->type != PartMan::Device::PARTITION) {
         device = device->parent();
     }
-    if (!gui.radioBootPBR->isChecked() && device) device = device->parent();
+    if (target.value() != "PBR"_L1 && device) device = device->parent();
     if (!device) return;
 
-    int ixsel = gui.comboBoot->findData(device->name); // Boot drive or partition
-    for(int ixi = 0; ixsel < 0 && ixi < gui.comboBoot->count(); ++ixi) {
-        const PartMan::NameParts &s = PartMan::splitName(gui.comboBoot->itemData(ixi).toString());
+    int ixsel = location.choiceIndex(device->name); // Boot drive or partition
+    for(int ixi = 0; ixsel < 0 && ixi < location.choices.size(); ++ixi) {
+        const PartMan::NameParts &s = PartMan::splitName(location.choices.at(ixi).value);
         if (s.drive == device->name) ixsel = ixi; // Partition on boot drive
     }
-    if (ixsel >= 0) gui.comboBoot->setCurrentIndex(ixsel);
+    if (ixsel >= 0) location.setValue(location.choices.at(ixsel).value);
 }
 
 // build ESP list available to install GRUB
 void BootMan::buildBootLists() noexcept
 {
-    // refresh lists and enable or disable options according to device presence
-    chosenBootMBR();
-    const bool canMBR = (gui.comboBoot->count() > 0);
-    gui.radioBootMBR->setEnabled(canMBR);
-    chosenBootPBR();
-    const bool canPBR = (gui.comboBoot->count() > 0);
-    gui.radioBootPBR->setEnabled(canPBR);
-    const bool canESP = core.detectEFI();
-    //do not set esp if nothing in boot combo
-    bool haveESPdev = true;
-    if (canESP) {
-        const PartMan::Device *espdev = partman.findByMount(u"/boot/efi"_s);
-        if (espdev == nullptr) {
-            gui.radioBootESP->setEnabled(false);
-            haveESPdev = false;
-        } else {
-            gui.radioBootESP->setEnabled(true);
-            haveESPdev = true;
-        }
+    const bool efi = core.detectEFI() && partman.findByMount(u"/boot/efi"_s);
+    for (auto &choice : target.choices) {
+        choice.enabled = choice.value == "ESP"_L1 ? efi : !bootLocations(choice.value).isEmpty();
     }
-
-    // load one as the default in preferential order: ESP, MBR, PBR
-    if (canESP && haveESPdev) gui.radioBootESP->setChecked(true);
-    else if (canMBR) {
-        chosenBootMBR();
-        gui.radioBootMBR->setChecked(true);
-    } else if (canPBR) {
-        chosenBootPBR();
-        gui.radioBootPBR->setChecked(true);
-    }
+    emit target.optionsChanged();
+    const QString selected = efi ? u"ESP"_s : target.choices[0].enabled ? u"MBR"_s
+        : target.choices[1].enabled ? u"PBR"_s : QString();
+    if (target.value() == selected) updateTarget();
+    else target.setValue(selected);
 }
 
 // build a grub configuration and install grub
@@ -184,7 +173,7 @@ void BootMan::install(const QStringList &cmdextra)
     // the firmware boots by itself - only the NVRAM boot entry is skipped.
     bool efivarsAvailable = false;
     const bool replacementMode = gui.radioReplace->isChecked();
-    const bool espRequested = gui.boxBoot->isChecked() && gui.radioBootESP->isChecked();
+    const bool espRequested = installGrub.value().toBool() && (target.value() == "ESP"_L1);
     const PartMan::Device *espdev = nullptr;
     if (espRequested) {
         espdev = partman.findByMount(u"/boot/efi"_s);
@@ -193,7 +182,10 @@ void BootMan::install(const QStringList &cmdextra)
     const bool haveEsp = espdev && espdev->flags.sysEFI;
     const bool fallbackToMbr = replacementMode && espRequested && !haveEsp;
     const bool useEsp = espRequested && haveEsp;
+    if (installGrub.value().toBool() && (page.inputError().field || (espRequested && !haveEsp && !fallbackToMbr))) throw sect.failMessage();
     if (fallbackToMbr) {
+        target.setValue(u"MBR"_s);
+        if (location.value().toString().isEmpty()) throw sect.failMessage();
         qDebug() << "ESP not found during replacement scan, falling back to MBR install.";
     }
     if (useEsp) {
@@ -220,12 +212,12 @@ void BootMan::install(const QStringList &cmdextra)
 
     sect.setExceptionStrict(true);
 
-    if (gui.boxBoot->isChecked()) {
+    if (installGrub.value().toBool()) {
         proc.status(tr("Installing GRUB"));
 
         // install new Grub now
         const int efisize = core.detectEFI(true);
-        const QString &bootdev = "/dev/"_L1 + gui.comboBoot->currentData().toString();
+        const QString &bootdev = "/dev/"_L1 + location.value().toString();
         if (!useEsp) {
             // Skip locales to avoid grub-install failing on stray *.gmo directories in /usr/share/locale.
             proc.exec(u"grub-install"_s, {u"--target=i386-pc"_s, u"--recheck"_s,
@@ -479,7 +471,7 @@ void BootMan::install(const QStringList &cmdextra)
             proc.exec(u"grub-mkconfig"_s, {u"-o"_s, u"/boot/grub/grub.cfg"_s});
         }
 
-        if (!gui.radioBootESP->isChecked()) {
+        if (target.value() != "ESP"_L1) {
             /* Prevent debconf pestering the user when GRUB gets updated. Non-critical. */
             MProcess::Section(proc, nullptr);
             proc.exec(u"udevadm"_s, {u"info"_s, bootdev}, nullptr, true);
@@ -513,7 +505,7 @@ void BootMan::install(const QStringList &cmdextra)
     //}
 
     const QString debianIrcfname = sect.root() + "/etc/initramfs-tools/initramfs.conf"_L1;
-    if (gui.checkBootHostSpecific->isChecked()) {
+    if (hostSpecific.value().toBool()) {
         if (QFileInfo::exists(debianIrcfname)) {
             // Debian/Ubuntu: use MODULES=dep for host-specific initramfs
             QFile::copy(debianIrcfname, debianIrcfname+".bak"_L1);
@@ -552,41 +544,34 @@ void BootMan::install(const QStringList &cmdextra)
     proc.status();
 }
 
-/* Slots */
-
-void BootMan::chosenBootMBR() noexcept
+QList<ui::FormChoice> BootMan::bootLocations(const QString &type) const
 {
-    gui.comboBoot->clear();
-    for (PartMan::Iterator it(partman); PartMan::Device *device = *it; it.next()) {
-        if (device->type == PartMan::Device::DRIVE && (!device->flags.bootRoot || installFromRootDevice)) {
-            if (!device->flags.nasty || brave) device->addToCombo(gui.comboBoot, true);
+    QList<ui::FormChoice> result;
+    if (type == "ESP"_L1) {
+        const auto *dev = partman.findByMount(u"/boot/efi"_s);
+        if (!dev) dev = partman.findByMount(u"/boot"_s);
+        if (dev) result.append({dev->name, dev->friendlyName(), {}, dev->selectionIcon(false)});
+        return result;
+    }
+    for (PartMan::Iterator it(partman); PartMan::Device *dev = *it; it.next()) {
+        if ((dev->flags.bootRoot && !installFromRootDevice) || (dev->flags.nasty && !brave)) continue;
+        if (type == "MBR"_L1 && dev->type == PartMan::Device::DRIVE) {
+            result.append({dev->name, dev->friendlyName(), {}, dev->selectionIcon(true)});
+        } else if (type == "PBR"_L1 && dev->type == PartMan::Device::PARTITION && !dev->flags.sysEFI
+            && dev->finalFormat() != "swap"_L1 && dev->finalFormat() != "crypto_LUKS"_L1) {
+            result.append({dev->name, dev->friendlyName(), {}, dev->selectionIcon(true)});
         }
     }
-    selectBootMain();
-    gui.labelBoot->setText(tr("System boot disk:"));
+    return result;
 }
 
-void BootMan::chosenBootPBR() noexcept
+void BootMan::updateTarget()
 {
-    gui.comboBoot->clear();
-    for (PartMan::Iterator it(partman); PartMan::Device *device = *it; it.next()) {
-        if (device->type == PartMan::Device::PARTITION && (!device->flags.bootRoot || installFromRootDevice)) {
-            const QString &ff = device->finalFormat();
-            if (!device->flags.sysEFI && ff != "swap" && ff != "crypto_LUKS" && (!device->flags.nasty || brave)) {
-                device->addToCombo(gui.comboBoot, true);
-            }
-        }
-    }
-    selectBootMain();
-    gui.labelBoot->setText(tr("Partition to use:"));
-}
-
-void BootMan::chosenBootESP(bool checked) noexcept
-{
-    gui.comboBoot->clear();
-    const PartMan::Device *dev = partman.findByMount(u"/boot/efi"_s);
-    if (!dev) dev = partman.findByMount(u"/boot"_s);
-    if (dev) dev->addToCombo(gui.comboBoot);
-    gui.comboBoot->setDisabled(checked);
-    gui.labelBoot->setText(tr("Partition to use:"));
+    const QString type = target.value().toString();
+    auto devices = bootLocations(type);
+    const QString first = devices.isEmpty() ? QString() : devices.first().value;
+    location.setOptions(std::move(devices), first);
+    location.setLabel(type == "MBR"_L1 ? tr("System boot disk:") : tr("Partition to use:"));
+    location.setEnabled(installGrub.value().toBool() && type != "ESP"_L1);
+    if (type != "ESP"_L1) selectBootMain();
 }

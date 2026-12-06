@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QSignalBlocker>
+#include <QIcon>
 #include "formpage.h"
 
 namespace ui {
@@ -12,7 +13,11 @@ void bindComboBox(FormField *field, Combo *combo)
     auto populate = [field, combo] {
         const QSignalBlocker block(combo);
         combo->clear();
-        for (const auto &choice : field->choices) combo->addItem(choice.label, choice.value);
+        for (const auto &choice : field->choices) {
+            if constexpr (requires { combo->addItem(QIcon(), choice.label, choice.value); })
+                combo->addItem(QIcon(choice.icon), choice.label, choice.value);
+            else combo->addItem(choice.label, choice.value);
+        }
         combo->setCurrentIndex(field->choiceIndex(field->value().toString()));
     };
     populate();

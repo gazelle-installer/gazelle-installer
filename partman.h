@@ -249,6 +249,7 @@ public:
     long long driveFreeSpace(bool inclusive = false) const noexcept;
     /* Convenience */
     QString friendlyName(bool mappedFormat = false) const noexcept;
+    QString selectionIcon(bool warnNasty) const;
     void addToCombo(QComboBox *combo, bool warnNasty = false) const noexcept;
 
 private:

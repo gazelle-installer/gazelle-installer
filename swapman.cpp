@@ -27,105 +27,113 @@
 #include "msettings.h"
 #include "partman.h"
 #include "swapman.h"
+#include "wizardsteps.h"
 
 using namespace Qt::Literals::StringLiterals;
 
 SwapMan::SwapMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui, MIni &appConf, QObject *parent) noexcept
-    : QObject(parent), proc(mproc), core(mcore), partman(pman), gui(ui)
+    : QObject(parent), proc(mproc), core(mcore), partman(pman), gui(ui),
+      swapFile(u"Install"_s, QCoreApplication::translate("MeInstall", "Create a swap file"), true),
+      path(u"File"_s, QCoreApplication::translate("MeInstall", "Location:"), u"/swap/swap"_s),
+      size(u"Size"_s, QCoreApplication::translate("MeInstall", "Size:"), 1, 1, 99, u" MB"_s),
+      reset({}, tr("Reset size"), QString()),
+      hibernate(u"Hibernation"_s, QCoreApplication::translate("MeInstall", "Enable hibernation support"), false),
+      zram({}, QCoreApplication::translate("MeInstall", "Enable zram swap"), false),
+      zramMode({}, tr("Zram size"), {{u"percent"_s, QCoreApplication::translate("MeInstall", "Allocate based on RAM:")}, {u"size"_s, QCoreApplication::translate("MeInstall", "Allocate fixed size:")}}),
+      percent({}, QCoreApplication::translate("MeInstall", "Recommended maximum: 100%"), 100, 1, 1000, u"%"_s),
+      fixedSize({}, tr("Fixed size"), 1, 1, 99, u" MB"_s),
+      page{tr("Swap"), {&swapFile, &path, &size, &reset, &hibernate, &zram, &zramMode, &percent, &fixedSize}}
 {
     appConf.setSection(u"Swap"_s);
     checkSwapFileBox = appConf.getBoolean(u"CheckSwapFileBox"_s, true);
     checkZramSwapBox = appConf.getBoolean(u"CheckZramSwapBox"_s, true);
     appConf.setSection();
 
-    // Apply the configured default immediately, in case setupDefaults() is
-    // never reached (e.g. --test-page jumps straight to the swap page).
-    gui.boxSwapFile->setChecked(checkSwapFileBox);
+    page.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Create a swap file") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "A swap file is more flexible than a swap partition; it is considerably easier to resize a swap file to adapt to changes in system usage.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "By default, this is checked if no swap partitions have been set, and unchecked if swap partitions are set. This option should be left untouched, and is for experts only.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "Zram swap is a method of putting swap space in RAM.  A compressed swap device is placed in RAM.  It may be used in conjunction with other forms of swap, or on its own.") + "</p>"_L1;
+    page.checkInput = [this]() -> ui::FormError {
+        if (swapFile.value().toBool() && !validLocation) return {&path, tr("Invalid location"), {}};
+        return {};
+    };
+    reset.activate = [this] { sizeResetClicked(); };
+    reset.shortcut = 'r';
+    connect(&size, &ui::FormField::valueChanged, this, [this] { spinSizeChanged(size.value().toInt()); });
+    connect(&hibernate, &ui::FormField::valueChanged, this, [this] { checkHibernationClicked(hibernate.value().toBool()); });
+    connect(&path, &ui::FormField::valueChanged, this, &SwapMan::setupBounds);
+    connect(&swapFile, &ui::FormField::valueChanged, this, &SwapMan::setupBounds);
+    connect(&zramMode, &ui::FormField::valueChanged, this, &SwapMan::updateZram);
+    connect(&zram, &ui::FormField::valueChanged, this, &SwapMan::updateZram);
+    swapFile.setValue(checkSwapFileBox);
+    percent.singleStep = 10;
+    struct sysinfo info;
+    const int ram = sysinfo(&info) == 0 ? (qint64(info.totalram) * info.mem_unit) / MB : 0;
+    fixedSize.setRange(ram ? 1 : 0, qMin<qint64>(INT_MAX, 10LL * ram));
+    fixedSize.setValue(ram);
+    fixedSize.setLabel(ram ? tr("Recommended maximum: %1 MB").arg(ram) : tr("Unable to query RAM size."));
+    zramMode.choices[1].enabled = ram > 0;
+    zram.setEnabled(QFile::exists(u"/etc/default/zramswap"_s));
+    zramMode.setValue(u"percent"_s);
+    zram.setValue(zram.enabled && checkZramSwapBox);
+    updateZram();
+    setupBounds();
+}
 
-    connect(ui.textSwapFile, &QLineEdit::textEdited, this, [this](const QString &) {
-        gui.pushNext->setEnabled(setupBounds());
-    });
-    connect(ui.spinSwapSize, QOverload<int>::of(&QSpinBox::valueChanged), this, &SwapMan::spinSizeChanged);
-    connect(ui.pushSwapSizeReset, &QToolButton::clicked, this, &SwapMan::sizeResetClicked);
-    connect(ui.checkHibernation, &QCheckBox::clicked, this, &SwapMan::checkHibernationClicked);
-    connect(ui.boxSwapFile, &QGroupBox::toggled, this, [this](bool on) {
-        if (!on) gui.pushNext->setEnabled(true);
-        else gui.pushNext->setEnabled(setupBounds());
-    });
-
-    connect(ui.radioZramPercent, &QRadioButton::toggled, ui.spinZramPercent, &QSpinBox::setEnabled);
-    connect(ui.radioZramPercent, &QRadioButton::toggled, ui.labelZramRecPercent, &QSpinBox::setEnabled);
-    connect(ui.radioZramSize, &QRadioButton::toggled, ui.spinZramSize, &QSpinBox::setEnabled);
-    connect(ui.radioZramSize, &QRadioButton::toggled, ui.labelZramRecSize, &QLabel::setEnabled);
-    // Set the size spin box.
-    struct sysinfo sinfo;
-    if (sysinfo(&sinfo) == 0) {
-        const int physram = ((long long)sinfo.totalram * sinfo.mem_unit) / MB;
-        gui.spinZramSize->setMaximum(10 * physram);
-        gui.spinZramSize->setValue(physram);
-        gui.labelZramRecSize->setText(tr("Recommended maximum: %1 MB").arg(physram));
-    } else {
-        gui.radioZramSize->setEnabled(false);
-        gui.labelZramRecSize->setText(tr("Unable to query RAM size."));
-        gui.spinZramSize->setMaximum(0);
-    }
-    //don't allow configuration of zramswap if zramswap components are not present
-    //check for zramswap configuration file
-    if (!QFile(u"/etc/default/zramswap"_s).exists()) {
-        gui.boxSwapZram->setChecked(false);
-        gui.boxSwapZram->setEnabled(false);
-        gui.radioZramSize->setEnabled(false);
-        gui.labelZramRecSize->setEnabled(false);
-    } else {
-        gui.boxSwapZram->setChecked(checkZramSwapBox);
-    }
+void SwapMan::updateZram()
+{
+    const bool active = zram.enabled && zram.value().toBool();
+    zramMode.setEnabled(active);
+    percent.setEnabled(active && zramMode.value() == "percent"_L1);
+    fixedSize.setEnabled(active && zramMode.choices[1].enabled && zramMode.value() == "size"_L1);
 }
 
 void SwapMan::manageConfig(MSettings &config) noexcept
 {
-    config.setSection(u"Swap"_s, gui.pageBoot);
-    config.manageGroupCheckBox(u"Install"_s, gui.boxSwapFile);
-    config.manageLineEdit(u"File"_s, gui.textSwapFile);
-    config.manageSpinBox(u"Size"_s, gui.spinSwapSize);
-    config.manageCheckBox(u"Hibernation"_s, gui.checkHibernation);
+    config.setSection(u"Swap"_s, gui.widgetStack->widget(Wizard::SWAP));
+    page.manageConfig(config);
 }
+
+void SwapMan::selectSwapFile(bool enabled, bool hibernation)
+{
+    swapFile.setValue(enabled);
+    hibernate.setValue(enabled && hibernate.enabled && hibernation);
+}
+
 void SwapMan::setupDefaults() noexcept
 {
-    gui.boxSwapFile->setChecked(checkSwapFileBox && partman.findByMount(u"swap"_s) == nullptr);
-    gui.boxSwapZram->setChecked(checkZramSwapBox && partman.findByMount(u"swap"_s) == nullptr);
+    const bool noSwap = !partman.findByMount(u"swap"_s);
+    swapFile.setValue(checkSwapFileBox && noSwap);
+    zram.setValue(zram.enabled && checkZramSwapBox && noSwap);
     setupBounds();
     sizeResetClicked();
 }
 
-bool SwapMan::updateBounds() noexcept
+void SwapMan::setupBounds()
 {
-    return setupBounds();
-}
-
-bool SwapMan::setupBounds() noexcept
-{
-    const PartMan::Device *device = partman.findHostDev(gui.textSwapFile->text());
-    int max = 0;
-    if (!device) gui.labelSwapMax->setText(tr("Invalid location"));
-    else {
-        max = (int)((device->size - partman.volSpecTotal(device->usefor).minimum) / MB);
-        gui.labelSwapMax->setText(tr("Maximum: %1 MB").arg(max));
-    }
-    gui.spinSwapSize->setMaximum(max);
-    const bool canHibernate = (max >= (recommended(true) / MB));
-    gui.checkHibernation->setEnabled(canHibernate);
-    if (!canHibernate) gui.checkHibernation->setChecked(false);
-    return (device != nullptr);
+    const bool active = swapFile.value().toBool();
+    const auto name = path.value().toString().trimmed();
+    const auto *device = QDir::isAbsolutePath(name) ? partman.findHostDev(QDir::cleanPath(name)) : nullptr;
+    const int maximum = device ? qBound(qint64(0), qint64((device->size - partman.volSpecTotal(device->usefor).minimum) / MB), qint64(INT_MAX)) : 0;
+    validLocation = maximum > 0;
+    path.setEnabled(active);
+    size.setEnabled(active);
+    reset.setEnabled(active);
+    size.setLabel(QCoreApplication::translate("MeInstall", "Size:") + " "_L1 + (device ? tr("Maximum: %1 MB").arg(maximum) : tr("Invalid location")));
+    size.setRange(maximum ? 1 : 0, maximum);
+    const bool canHibernate = maximum >= recommended(true) / MB;
+    hibernate.setEnabled(active && canHibernate);
+    if (!canHibernate) hibernate.setValue(false);
 }
 
 void SwapMan::install(QStringList &cmdboot_out)
 {
     proc.log(__PRETTY_FUNCTION__, MProcess::LOG_MARKER);
     proc.advance(1, 2);
-    if (gui.boxSwapFile->isChecked()) {
+    if (swapFile.value().toBool()) {
         installSwapFile(cmdboot_out);
     }
-    if (gui.boxSwapZram->isChecked()) {
+    if (zram.value().toBool()) {
         MProcess::Section sect(proc, QT_TR_NOOP("Failed to configure zram swap."));
         sect.setRoot("/mnt/antiX");
         core.setService(u"zramswap"_s, true);
@@ -137,7 +145,7 @@ void SwapMan::install(QStringList &cmdboot_out)
 void SwapMan::installSwapFile(QStringList &cmdboot_out) const
 {
     MProcess::Section sect(proc, QT_TR_NOOP("Failed to create or install swap file."));
-    const QString &swapfile = QDir::cleanPath(gui.textSwapFile->text().trimmed());
+    const QString &swapfile = QDir::cleanPath(path.value().toString().trimmed());
     const QString &instpath = "/mnt/antiX"_L1 + swapfile;
     const PartMan::Device *device = partman.findHostDev(swapfile);
     if (!device) throw sect.failMessage();
@@ -148,7 +156,7 @@ void SwapMan::installSwapFile(QStringList &cmdboot_out) const
     // Create a blank swap file.
     core.mkpath(QFileInfo(instpath).path(), 0700);
     const bool btrfs = (device->type == PartMan::Device::SUBVOLUME || device->finalFormat() == "btrfs"_L1);
-    const QString &strsize = QStringLiteral("%1M").arg(gui.spinSwapSize->value());
+    const QString &strsize = QStringLiteral("%1M").arg(size.value().toInt());
     if (btrfs) {
         proc.exec(u"btrfs"_s, {u"filesystem"_s, u"mkswapfile"_s, u"--size"_s, strsize, instpath});
     } else {
@@ -164,7 +172,7 @@ void SwapMan::installSwapFile(QStringList &cmdboot_out) const
     file.close();
 
     // Hibernation.
-    if (gui.checkHibernation->isChecked()) {
+    if (hibernate.value().toBool()) {
         proc.shell("blkid -s UUID -o value $(df -P "_L1 + instpath + " | awk 'END{print $1}')"_L1, nullptr, true);
         cmdboot_out.append("resume=UUID=" + proc.readAll().trimmed());
         if (btrfs) {
@@ -183,10 +191,10 @@ bool SwapMan::configureZRam() const noexcept
     MIni zramcfg(zramfile, MIni::ReadWrite, &ok);
     if (!ok) return false;
 
-    if (gui.radioZramPercent->isChecked()) {
-        zramcfg.setInteger(u"PERCENT"_s, gui.spinZramPercent->value());
+    if (zramMode.value() == "percent"_L1) {
+        zramcfg.setInteger(u"PERCENT"_s, percent.value().toInt());
     } else {
-        zramcfg.setInteger(u"SIZE"_s, gui.spinZramSize->value());
+        zramcfg.setInteger(u"SIZE"_s, fixedSize.value().toInt());
     }
     return zramcfg.save();
 }
@@ -219,20 +227,20 @@ long long SwapMan::recommended(bool hibernation) noexcept
 
 void SwapMan::sizeResetClicked() noexcept
 {
-    const int irec = (int)(recommended(gui.checkHibernation->isChecked()) / MB);
-    gui.spinSwapSize->setValue(irec);
-    spinSizeChanged(gui.spinSwapSize->value());
+    const int irec = (int)(recommended(hibernate.value().toBool()) / MB);
+    size.setValue(irec);
+    spinSizeChanged(size.value().toInt());
 }
 
 void SwapMan::spinSizeChanged(int i) noexcept
 {
-    if (i < (recommended(true) / MB)) gui.checkHibernation->setChecked(false);
+    if (i < (recommended(true) / MB)) hibernate.setValue(false);
 }
 
 void SwapMan::checkHibernationClicked(bool checked) noexcept
 {
     if (checked) {
-        const int irec = (int)(recommended(gui.checkHibernation->isChecked()) / MB);
-        if(gui.spinSwapSize->value() < irec) gui.spinSwapSize->setValue(irec);
+        const int irec = (int)(recommended(hibernate.value().toBool()) / MB);
+        if(size.value().toInt() < irec) size.setValue(irec);
     }
 }

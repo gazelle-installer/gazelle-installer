@@ -80,7 +80,12 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
                 edit->setMaxLength(field->passwordLimit);
             }
             edit->setPlaceholderText(field->placeholder);
-            connect(edit, &qtui::TLineEdit::textEdited, field, &FormField::setValue);
+            connect(edit, &qtui::TLineEdit::textEdited, field, [field](const QString &text) {
+                if (!field->isNumber()) { field->setValue(text); return; }
+                bool ok = false;
+                const int number = text.toInt(&ok);
+                if (ok && number >= field->minimum && number <= field->maximum) field->setValue(number);
+            });
             connect(field, &FormField::valueChanged, edit, [edit](const QVariant &value) {
                 edit->setText(value.toString());
             });
@@ -98,7 +103,7 @@ void TuiForm::render()
 {
     mvaddstr(2, 2, title.toUtf8().constData());
     if (introduction) mvaddstr(3, 2, introduction().left(qMax(0, COLS - 3)).toUtf8().constData());
-    if (focused >= 0 && !rows[focused].field->enabled) moveFocus(1);
+    if (focused >= 0 && !rows[focused].enabled()) moveFocus(1);
     int labelWidth = 0;
     for (const Row &row : rows) {
         if (row.edit || row.combo) labelWidth = qMax(labelWidth, int(row.field->label.size()));
@@ -125,27 +130,30 @@ void TuiForm::render()
         }
         row.visible = y >= firstRow && y <= lastRow;
         if (!row.visible) continue;
-        if (!row.field->enabled) attron(A_DIM);
+        if (!row.enabled()) attron(A_DIM);
         if (row.edit) {
             mvaddstr(y, 2, row.field->label.left(column - 3).toUtf8().constData());
             row.edit->setPosition(y, column);
             row.edit->setWidth(qBound(1, COLS - column - 3, 30));
             row.edit->setFocus(i == focused);
             row.edit->render();
+            if (row.field->isNumber() && !row.field->suffix.isEmpty() && column + 32 < COLS)
+                mvaddstr(y, column + 32, row.field->suffix.toUtf8().constData());
         } else if (row.combo) {
             mvaddstr(y, 2, row.field->label.left(column - 3).toUtf8().constData());
             row.combo->setPosition(y, column);
             row.combo->setWidth(qBound(6, COLS - column - 3, 32));
-            row.combo->setEnabled(row.field->enabled);
+            row.combo->setEnabled(row.enabled());
             row.combo->setFocus(i == focused);
             row.combo->render();
         } else if (row.button) {
             row.button->setPosition(y, 2);
-            row.button->setEnabled(row.field->enabled);
+            row.button->setEnabled(row.enabled());
             row.button->setFocus(i == focused);
             row.button->render();
         } else if (row.radio) {
             const FormChoice &choice = row.field->choices.at(row.choice);
+            row.radio->setEnabled(row.enabled());
             row.radio->setText(choice.label.left(qMax(0, COLS - 7)));
             row.radio->setChecked(row.field->value().toString() == choice.value);
             row.radio->setFocus(i == focused);
@@ -155,12 +163,13 @@ void TuiForm::render()
             const int x = row.field->group.isEmpty() ? 2 : 4;
             QString label = row.field->label;
             if (!row.field->description.isEmpty()) label += QStringLiteral(" - ") + row.field->description;
+            row.check->setEnabled(row.enabled());
             row.check->setText(label.left(qMax(0, COLS - x - 5)));
             row.check->setPosition(y, x);
             row.check->setFocus(i == focused);
             row.check->render();
         }
-        if (!row.field->enabled) attroff(A_DIM);
+        if (!row.enabled()) attroff(A_DIM);
     }
     if (!documentText.isEmpty()) renderDocument(rows.isEmpty() ? firstRow : firstRow + rows.last().line + 2 - scroll, lastRow);
     if (!message.isEmpty()) {
@@ -202,10 +211,26 @@ bool TuiForm::editingText() const
     return focused >= 0 && rows[focused].edit;
 }
 
+FormError TuiForm::inputError() const
+{
+    for (const Row &row : rows) {
+        if (!row.edit || !row.enabled() || !row.field->isNumber()) continue;
+        bool ok = false;
+        const int n = row.edit->text().toInt(&ok);
+        if (!ok || n < row.field->minimum || n > row.field->maximum)
+            return {row.field, QCoreApplication::translate("TuiForm", "Enter a number between %1 and %2.")
+                .arg(row.field->minimum).arg(row.field->maximum), {}};
+    }
+    return {};
+}
+
 void TuiForm::leave()
 {
     clearError();
     if (popupOpen()) rows[focused].combo->hidePopup();
+    for (const Row &row : rows) {
+        if (row.edit && row.field->isNumber()) row.edit->setText(row.field->value().toString());
+    }
 }
 
 bool TuiForm::popupOpen() const
@@ -220,12 +245,13 @@ bool TuiForm::handleControlKey(int key)
         return true;
     }
     for (const Row &row : rows) {
-        if (row.field->enabled && row.button && row.field->functionKey && key == KEY_F(row.field->functionKey)) {
+        if (row.enabled() && row.button && ((row.field->functionKey && key == KEY_F(row.field->functionKey))
+            || (!editingText() && !row.field->shortcut.isNull() && key == row.field->shortcut.unicode()))) {
             row.button->click();
             return true;
         }
     }
-    if (focused < 0 || !rows[focused].field->enabled) return false;
+    if (focused < 0 || !rows[focused].enabled()) return false;
     if (auto *combo = rows[focused].combo) return combo->handleKey(key);
     if (auto *button = rows[focused].button) return button->handleKey(key);
     return false;
@@ -237,7 +263,7 @@ void TuiForm::moveFocus(int direction)
     const int count = rows.size();
     for (int i = 0; i < count; ++i) {
         index = (index + direction + count) % count;
-        if (rows[index].field->enabled) {
+        if (rows[index].enabled()) {
             focused = index;
             return;
         }
@@ -266,7 +292,7 @@ void TuiForm::handleMouse(int y, int x)
     }
     for (int i = 0; i < rows.size(); ++i) {
         const Row &row = rows[i];
-        if (!row.visible || !row.field->enabled) continue;
+        if (!row.visible || !row.enabled()) continue;
         if ((row.edit && row.edit->handleMouse(y, x)) || (row.check && row.check->handleMouse(y, x))
             || (row.radio && row.radio->handleMouse(y, x)) || (row.combo && row.combo->handleMouse(y, x))
             || (row.button && row.button->handleMouse(y, x))) {

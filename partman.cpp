@@ -2545,10 +2545,14 @@ QString PartMan::Device::friendlyName(bool mappedFormat) const noexcept
 }
 void PartMan::Device::addToCombo(QComboBox *combo, bool warnNasty) const noexcept
 {
-    QString stricon;
-    if (!flags.oldLayout || !usefor.isEmpty()) stricon = ":/appointment-soon"_L1;
-    else if (flags.nasty && warnNasty) stricon = ":/dialog-warning"_L1;
-    combo->addItem(QIcon(stricon), friendlyName(), name);
+    combo->addItem(QIcon(selectionIcon(warnNasty)), friendlyName(), name);
+}
+
+QString PartMan::Device::selectionIcon(bool warnNasty) const
+{
+    if (!flags.oldLayout || !usefor.isEmpty()) return u":/appointment-soon"_s;
+    if (flags.nasty && warnNasty) return u":/dialog-warning"_s;
+    return {};
 }
 // Split a device name into its drive and partition.
 PartMan::NameParts PartMan::splitName(const QString &devname) noexcept

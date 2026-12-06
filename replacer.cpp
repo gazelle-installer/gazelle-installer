@@ -22,6 +22,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QDialog>
+#include <QLineEdit>
 #include <QMessageBox>
 #include "ui/qmessagebox.h"
 #include "ui/context.h"

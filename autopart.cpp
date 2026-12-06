@@ -345,8 +345,7 @@ void AutoPart::builderGUI(PartMan::Device *drive) noexcept
         drive->labelParts();
         drive->driveAutoSetActive();
 
-        gui.boxSwapFile->setChecked(checkSwapFile->isChecked());
-        gui.checkHibernation->setChecked(checkHibernation->isChecked());
+        emit swapRequested(checkSwapFile->isChecked(), checkHibernation->isChecked());
     }
     // Return the partition slider assembly back to the disk page.
     playout->replaceWidget(placeholder, gui.boxSliderPart);

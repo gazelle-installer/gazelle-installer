@@ -82,9 +82,6 @@ private:
     int currentPageIndex = 0;  // Track current page for TUI rendering
     int tui_focusInstallation = 0;
     int tui_focusInstallationField = 0;
-    int tui_focusBoot = 0;
-    int tui_focusBootField = 0;
-    int tui_focusSwap = 0;
     enum Phase {
         PH_STARTUP = -1, // Must be less than Ready. -1 for log cosmetics.
         PH_READY, // Must be less than all install phases. 0 for log cosmetics.
@@ -167,17 +164,6 @@ private:
     void registerPages();
     ui::TuiForm *terminalForm(int step) const;
 
-    // TUI wrapper widgets for pageBoot
-    class ui::QLabel *tui_labelBootTitle = nullptr;
-    class ui::QLabel *tui_labelBootLocation = nullptr;
-    class ui::QComboBox *tui_comboBoot = nullptr;
-    class ui::QRadioButton *tui_radioBootMBR = nullptr;
-    class ui::QRadioButton *tui_radioBootPBR = nullptr;
-    class ui::QRadioButton *tui_radioBootESP = nullptr;
-    class ui::QCheckBox *tui_checkBootInstall = nullptr;
-    class ui::QCheckBox *tui_checkBootHostSpecific = nullptr;
-    qtui::TButtonGroup *tui_bootButtonGroup = nullptr;
-
     // TUI wrapper widgets for pageReplace
     class ui::QLabel *tui_labelReplaceTitle = nullptr;
     class ui::QCheckBox *tui_checkReplacePackages = nullptr;
@@ -229,25 +215,7 @@ private:
     QString tui_unlockError;
     qtui::TLineEdit *tui_unlockPassEdit = nullptr;
 
-    // TUI wrapper widgets for pageSwap
-    class ui::QLabel *tui_labelSwapTitle = nullptr;
-    class ui::QCheckBox *tui_checkSwapFile = nullptr;
-    class ui::QLabel *tui_labelSwapLocation = nullptr;
-    class ui::QLineEdit *tui_textSwapFile = nullptr;
-    class ui::QLabel *tui_labelSwapSize = nullptr;
-    class ui::QLineEdit *tui_textSwapSize = nullptr;
-    class ui::QLabel *tui_labelSwapMax = nullptr;
-    class ui::QLabel *tui_labelSwapReset = nullptr;
-    class ui::QCheckBox *tui_checkHibernation = nullptr;
-    class ui::QLabel *tui_labelZramTitle = nullptr;
-    class ui::QCheckBox *tui_checkZram = nullptr;
-    class ui::QRadioButton *tui_radioZramPercent = nullptr;
-    class ui::QLineEdit *tui_textZramPercent = nullptr;
-    class ui::QLabel *tui_labelZramRecPercent = nullptr;
-    class ui::QRadioButton *tui_radioZramSize = nullptr;
-    class ui::QLineEdit *tui_textZramSize = nullptr;
-    class ui::QLabel *tui_labelZramRecSize = nullptr;
-    qtui::TButtonGroup *tui_zramButtonGroup = nullptr;
+
 
 
     QPixmap helpBackdrop;
@@ -281,16 +249,11 @@ private:
     // TUI functions
     void setupPageInstallationTUI() noexcept;
     void setupPageConfirmTUI() noexcept;
-    void setupPageBootTUI() noexcept;
     void setupPageReplaceTUI() noexcept;
     void setupPagePartitionsTUI() noexcept;
-    void setupPageSwapTUI() noexcept;
     void syncInstallationTuiFromGui() noexcept;
-    void syncSwapTuiFromGui() noexcept;
     void renderPageInstallation() noexcept;
     void renderPageConfirm() noexcept;
-    void renderPageBoot() noexcept;
     void renderPageReplace() noexcept;
     void renderPagePartitions() noexcept;
-    void renderPageSwap() noexcept;
 };

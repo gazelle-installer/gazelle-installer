@@ -21,6 +21,7 @@ public:
     void handleMouse(int y, int x);
     bool editingText() const;
     bool popupOpen() const;
+    FormError inputError() const;
     bool handleControlKey(int key);
     void showError(const FormError &error);
     void leave();
@@ -36,6 +37,7 @@ private:
         qtui::TCheckBox *check = nullptr;
         qtui::TRadioButton *radio = nullptr;
         int choice = -1;
+        bool enabled() const { return field->enabled && (choice < 0 || field->choices.at(choice).enabled); }
         qtui::TComboBox *combo = nullptr;
         qtui::TPushButton *button = nullptr;
     };

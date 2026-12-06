@@ -155,8 +155,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
         setupPageReplaceTUI();
         setupPagePartitionsTUI();
         setupPageConfirmTUI();
-        setupPageBootTUI();
-        setupPageSwapTUI();
     }
 
     gotoPage(Step::SPLASH);
@@ -248,15 +246,11 @@ bool MInstall::tuiWantsEsc() const noexcept
     };
 
     if (popupVisible(tui_comboDriveSystem)
-        || popupVisible(tui_comboDriveHome)
-        || popupVisible(tui_comboBoot)) {
+        || popupVisible(tui_comboDriveHome)) {
         return true;
     }
 
     // Treat focused text fields as ESC targets so the app doesn't quit.
-    if (currentPageIndex == Step::SWAP) {
-        return (tui_focusSwap == 1 || tui_focusSwap == 2 || tui_focusSwap == 6 || tui_focusSwap == 8);
-    }
     if (auto *form = terminalForm(currentPageIndex)) return form->editingText() || form->popupOpen();
     return false;
 }
@@ -292,7 +286,7 @@ bool MInstall::canGoNext() const noexcept
     }
 
     const auto form = forms.constFind(currentPageIndex);
-    if (form != forms.cend() && currentPageIndex != Step::TIPS && currentPageIndex != Step::END) return !form->page->inputError().field;
+    if (form != forms.cend() && currentPageIndex != Step::TIPS && currentPageIndex != Step::END) return !form->tui->inputError().field && !form->page->inputError().field;
 
     switch (currentPageIndex) {
     case Step::TIPS:
@@ -507,7 +501,14 @@ void MInstall::setupInstallerPages()
 
 void MInstall::registerPages()
 {
+    // Storage modules do not run in OOBE. Reserve their positions for wizard navigation.
+    static const ui::FormPage unused{};
     forms.insert(QMap<int, RegisteredForm>{
+        {Step::SWAP, {
+            .page = swapman ? &swapman->swapPage() : &unused,
+            .onLeave = [this](int next) -> int { return next > Step::SWAP && oem ? Step::TIPS : next; }
+        }},
+        {Step::BOOT, {.page = bootman ? &bootman->bootPage() : &unused}},
         {Step::TERMS, {.page = &termsPage, .onLeave = [this](int next) -> int {
             return modeOOBE && next > Step::TERMS ? Step::NETWORK : next;
         }}},
@@ -585,10 +586,12 @@ void MInstall::installForm(int step, RegisteredForm &form)
         form.gui = new ui::QtForm(*form.page, gui.widgetStack);
         widget = form.gui;
         for (const ui::FormField *field : form.page->fields) {
-            if (!form.page->passwords.isEmpty() || !field->choices.isEmpty() || !field->requiredMessage.isEmpty()) {
-                connect(field, &ui::FormField::valueChanged, this, [this, step, page = form.page] {
+            if (form.page->checkInput || !form.page->passwords.isEmpty() || !field->choices.isEmpty() || !field->requiredMessage.isEmpty()) {
+                auto updateNext = [this, step, page = form.page] {
                     if (currentPageIndex == step) gui.pushNext->setEnabled(!page->inputError().field);
-                });
+                };
+                connect(field, &ui::FormField::valueChanged, this, updateNext);
+                connect(field, &ui::FormField::enabledChanged, this, updateNext);
             }
         }
     }
@@ -664,6 +667,7 @@ void MInstall::startup()
         bootman = new BootMan(proc, core, *partman, gui, appConf, appArgs, this);
         swapman = new SwapMan(proc, core, *partman, gui, appConf, this);
         autopart = new AutoPart(proc, core, partman, gui, appConf, this);
+        connect(autopart, &AutoPart::swapRequested, swapman, &SwapMan::selectSwapFile);
         partman->autopart = autopart;
         replacer = new Replacer(proc, partman, gui, *crypto, appConf);
         //experimental tag
@@ -719,6 +723,11 @@ void MInstall::startup()
         if (requested >= 0 && !(modeOOBE && requested > Step::TERMS && requested < Step::SERVICES)) {
             firstPage = requested;
         }
+    }
+    if (!modeOOBE && pretend && firstPage >= Step::BOOT && firstPage <= Step::OLDHOME) {
+        bootman->buildBootLists();
+        swapman->setupDefaults();
+        loadConfig(2);
     }
     gotoPage(firstPage);
 }
@@ -1036,7 +1045,8 @@ int MInstall::showPage(int curr, int next) noexcept
         gui.boxMain->unsetCursor();
     } else if (const auto form = forms.constFind(curr); form != forms.cend()) {
         if (next > curr) {
-            ui::FormError error = form->page->inputError();
+            ui::FormError error = form->tui ? form->tui->inputError() : ui::FormError{};
+            if (!error.field) error = form->page->inputError();
             if (!error.field && form->validate) {
                 error = form->validate();
             }
@@ -1192,10 +1202,6 @@ int MInstall::showPage(int curr, int next) noexcept
                 return Step::REPLACE;
             }
         }
-    } else if (curr == Step::BOOT) {
-        return next;
-    } else if (curr == Step::SWAP && next > curr) {
-        return oem ? Step::TIPS : Step::NETWORK;
     }
     return next;
 }
@@ -1219,7 +1225,7 @@ void MInstall::pageDisplayed(int next) noexcept
     if (ui::Context::isGUI()) {
     const auto form = forms.constFind(next);
     if (form != forms.cend()) {
-        gui.textHelp->setText(form->page->help);
+        if (next != Step::SPLASH || phase <= PH_READY) gui.textHelp->setText(form->page->help);
         enableNext = !form->page->inputError().field;
     }
     switch (next) {
@@ -1366,20 +1372,10 @@ void MInstall::pageDisplayed(int next) noexcept
         break;
 
     case Step::BOOT: // Start of installation.
-        gui.textHelp->setText("<p><b>"_L1 + tr("Install GRUB for Linux and Windows") + "</b><br/>"_L1
-            + tr("%1 uses the GRUB bootloader to boot %1 and Microsoft Windows.").arg(PROJECTNAME) + "</p>"_L1
-            "<p>"_L1 + tr("By default GRUB is installed in the Master Boot Record (MBR) or ESP (EFI System Partition for 64-bit UEFI boot systems) of your boot drive and replaces the boot loader you were using before. This is normal.") + "</p>"_L1
-            "<p>"_L1 + tr("If you choose to install GRUB to Partition Boot Record (PBR) instead, then GRUB will be installed at the beginning of the specified partition. This option is for experts only.") + "</p>"_L1
-            "<p>"_L1 + tr("If you uncheck the Install GRUB box, GRUB will not be installed at this time. This option is for experts only.") + "</p>"_L1
-        "<p>"_L1 + tr("Generate host-specific initramfs will try to create an initramfs tailored for the particular device rather than a generic all-purpose initramfs. This option is for experts only.") + "</p>"_L1);
         enableBack = false;
         break;
 
     case Step::SWAP:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Create a swap file") + "</b><br/>"_L1
-            + tr("A swap file is more flexible than a swap partition; it is considerably easier to resize a swap file to adapt to changes in system usage.") + "</p>"_L1
-            "<p>"_L1 + tr("By default, this is checked if no swap partitions have been set, and unchecked if swap partitions are set. This option should be left untouched, and is for experts only.") + "</p>"_L1
-            "<p>"_L1 + tr("Zram swap is a method of putting swap space in RAM.  A compressed swap device is placed in RAM.  It may be used in conjunction with other forms of swap, or on its own.") + "</p>"_L1);
         enableBack = advanced;
         break;
 
@@ -1421,7 +1417,7 @@ void MInstall::gotoPage(int next) noexcept
     }
 
     // Track current page for TUI rendering
-    currentPageIndex = next;
+    if (next <= Step::END) currentPageIndex = next;
 
     if (next != Step::CONFIRM) {
         // Hide CONFIRM page widgets when leaving
@@ -1431,7 +1427,7 @@ void MInstall::gotoPage(int next) noexcept
         }
     }
 
-    if (ui::Context::isTUI()) {
+    if (ui::Context::isTUI() && next <= Step::END) {
         gui.widgetStack->setCurrentIndex(next);
         clear();  // Clear screen before rendering new page
         mvprintw(0, 0, "%s (TUI Mode) - Press ESC to quit (Ctrl-P = Back, Ctrl-N = Next)", QApplication::applicationDisplayName().toUtf8().constData());
@@ -1926,62 +1922,6 @@ void MInstall::setupPageConfirmTUI() noexcept
     tui_labelConfirmInfo->show();
 }
 
-void MInstall::setupPageBootTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageBoot...";
-
-    // Create button group for radio buttons
-    tui_bootButtonGroup = new qtui::TButtonGroup(this);
-
-    tui_checkBootInstall = new ui::QCheckBox();
-    tui_checkBootInstall->setPosition(4, 2);
-    tui_checkBootInstall->setText(gui.boxBoot->title());
-    tui_checkBootInstall->setChecked(gui.boxBoot->isChecked());
-    tui_checkBootInstall->show();
-    tui_checkBootInstall->setFocus(true);
-
-    tui_labelBootLocation = new ui::QLabel();
-    tui_labelBootLocation->setPosition(6, 4);
-    tui_labelBootLocation->setText(gui.labelBoot->text());
-    tui_labelBootLocation->show();
-
-    tui_comboBoot = new ui::QComboBox();
-    tui_comboBoot->setPosition(6, 24);
-    tui_comboBoot->setWidth(30);
-    tui_comboBoot->show();
-
-    // Radio buttons for boot location
-    tui_radioBootMBR = new ui::QRadioButton();
-    tui_radioBootMBR->setText(gui.radioBootMBR->text());
-    tui_radioBootMBR->setPosition(8, 6);
-    tui_radioBootMBR->setChecked(true);
-    tui_radioBootMBR->setButtonGroup(nullptr, tui_bootButtonGroup);
-    tui_radioBootMBR->show();
-
-    tui_radioBootPBR = new ui::QRadioButton();
-    tui_radioBootPBR->setText(gui.radioBootPBR->text());
-    tui_radioBootPBR->setPosition(10, 6);
-    tui_radioBootPBR->setButtonGroup(nullptr, tui_bootButtonGroup);
-    tui_radioBootPBR->show();
-
-    tui_radioBootESP = new ui::QRadioButton();
-    tui_radioBootESP->setText(gui.radioBootESP->text());
-    tui_radioBootESP->setPosition(12, 6);
-    tui_radioBootESP->setButtonGroup(nullptr, tui_bootButtonGroup);
-    tui_radioBootESP->show();
-
-    tui_checkBootHostSpecific = new ui::QCheckBox();
-    tui_checkBootHostSpecific->setPosition(14, 4);
-    tui_checkBootHostSpecific->setText(gui.checkBootHostSpecific->text());
-    tui_checkBootHostSpecific->show();
-
-    tui_focusBootField = 0;
-}
-
 void MInstall::setupPageReplaceTUI() noexcept
 {
     if (!ui::Context::isTUI()) {
@@ -2044,176 +1984,6 @@ void MInstall::setupPagePartitionsTUI() noexcept
         tui_unlockPassEdit->setWidth(24);
         tui_unlockPassEdit->setEchoMode(qtui::TLineEdit::Password);
     }
-}
-
-void MInstall::setupPageSwapTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageSwap...";
-
-    // Title label
-    tui_labelSwapTitle = new ui::QLabel();
-    tui_labelSwapTitle->setPosition(2, 2);
-    tui_labelSwapTitle->setText(tr("Swap File Configuration"));
-    tui_labelSwapTitle->show();
-
-    // Swap file checkbox
-    tui_checkSwapFile = new ui::QCheckBox();
-    tui_checkSwapFile->setText(tr("Create a swap file"));
-    tui_checkSwapFile->setPosition(4, 4);
-    tui_checkSwapFile->setFocus(true);
-    tui_checkSwapFile->show();
-
-    // Swap file location
-    tui_labelSwapLocation = new ui::QLabel();
-    tui_labelSwapLocation->setPosition(6, 6);
-    tui_labelSwapLocation->setText(tr("Location:"));
-    tui_labelSwapLocation->show();
-
-    tui_textSwapFile = new ui::QLineEdit();
-    tui_textSwapFile->setPosition(6, 18);
-    tui_textSwapFile->setWidth(28);
-    tui_textSwapFile->show();
-
-    // Swap size
-    tui_labelSwapSize = new ui::QLabel();
-    tui_labelSwapSize->setPosition(8, 6);
-    tui_labelSwapSize->setText(tr("Size (MB):"));
-    tui_labelSwapSize->show();
-
-    tui_textSwapSize = new ui::QLineEdit();
-    tui_textSwapSize->setPosition(8, 18);
-    tui_textSwapSize->setWidth(8);
-    tui_textSwapSize->show();
-
-    tui_labelSwapMax = new ui::QLabel();
-    tui_labelSwapMax->setPosition(8, 28);
-    tui_labelSwapMax->show();
-
-    tui_labelSwapReset = new ui::QLabel();
-    tui_labelSwapReset->setPosition(8, 40);
-    tui_labelSwapReset->setText("R: " + tr("reset size"));
-    tui_labelSwapReset->show();
-
-    // Hibernation support
-    tui_checkHibernation = new ui::QCheckBox();
-    tui_checkHibernation->setPosition(10, 6);
-    tui_checkHibernation->setText(tr("Enable hibernation support"));
-    tui_checkHibernation->show();
-
-    // Zram section
-    tui_labelZramTitle = new ui::QLabel();
-    tui_labelZramTitle->setPosition(12, 4);
-    tui_labelZramTitle->setText(tr("Zram swap"));
-    tui_labelZramTitle->show();
-
-    tui_checkZram = new ui::QCheckBox();
-    tui_checkZram->setPosition(13, 6);
-    tui_checkZram->setText(tr("Enable zram swap"));
-    tui_checkZram->show();
-
-    tui_zramButtonGroup = new qtui::TButtonGroup(this);
-
-    tui_radioZramPercent = new ui::QRadioButton();
-    tui_radioZramPercent->setPosition(15, 8);
-    tui_radioZramPercent->setText(tr("Allocate based on RAM (%):"));
-    tui_radioZramPercent->setButtonGroup(nullptr, tui_zramButtonGroup);
-    tui_radioZramPercent->show();
-
-    tui_textZramPercent = new ui::QLineEdit();
-    tui_textZramPercent->setPosition(15, 38);
-    tui_textZramPercent->setWidth(6);
-    tui_textZramPercent->show();
-
-    tui_labelZramRecPercent = new ui::QLabel();
-    tui_labelZramRecPercent->setPosition(15, 46);
-    tui_labelZramRecPercent->show();
-
-    tui_radioZramSize = new ui::QRadioButton();
-    tui_radioZramSize->setPosition(17, 8);
-    tui_radioZramSize->setText(tr("Allocate fixed size (MB):"));
-    tui_radioZramSize->setButtonGroup(nullptr, tui_zramButtonGroup);
-    tui_radioZramSize->show();
-
-    tui_textZramSize = new ui::QLineEdit();
-    tui_textZramSize->setPosition(17, 38);
-    tui_textZramSize->setWidth(8);
-    tui_textZramSize->show();
-
-    tui_labelZramRecSize = new ui::QLabel();
-    tui_labelZramRecSize->setPosition(17, 48);
-    tui_labelZramRecSize->show();
-
-    tui_focusSwap = 0;
-    syncSwapTuiFromGui();
-}
-
-void MInstall::syncSwapTuiFromGui() noexcept
-{
-    if (!tui_checkSwapFile || !tui_checkZram) {
-        return;
-    }
-
-    const bool swapEnabled = gui.boxSwapFile->isChecked();
-    const bool zramEnabled = gui.boxSwapZram->isChecked();
-    const bool zramPercent = gui.radioZramPercent->isChecked();
-    const bool zramSize = gui.radioZramSize->isChecked();
-
-    tui_checkSwapFile->setChecked(swapEnabled);
-    if (tui_textSwapFile && tui_focusSwap != 1) {
-        tui_textSwapFile->setText(gui.textSwapFile->text());
-    }
-    if (tui_textSwapSize && tui_focusSwap != 2) {
-        tui_textSwapSize->setText(QString::number(gui.spinSwapSize->value()));
-    }
-    if (tui_labelSwapMax) {
-        tui_labelSwapMax->setText(gui.labelSwapMax->text());
-    }
-    if (tui_labelSwapReset) {
-        tui_labelSwapReset->setEnabled(swapEnabled);
-    }
-    if (tui_checkHibernation) {
-        tui_checkHibernation->setChecked(gui.checkHibernation->isChecked());
-    }
-
-    tui_checkZram->setChecked(zramEnabled);
-    if (tui_radioZramPercent) {
-        tui_radioZramPercent->setChecked(zramPercent);
-    }
-    if (tui_radioZramSize) {
-        tui_radioZramSize->setChecked(zramSize);
-    }
-    if (tui_textZramPercent && tui_focusSwap != 6) {
-        tui_textZramPercent->setText(QString::number(gui.spinZramPercent->value()));
-    }
-    if (tui_textZramSize && tui_focusSwap != 8) {
-        tui_textZramSize->setText(QString::number(gui.spinZramSize->value()));
-    }
-    if (tui_labelZramRecPercent) {
-        tui_labelZramRecPercent->setText(gui.labelZramRecPercent->text());
-    }
-    if (tui_labelZramRecSize) {
-        tui_labelZramRecSize->setText(gui.labelZramRecSize->text());
-    }
-
-    if (tui_labelSwapLocation) tui_labelSwapLocation->setEnabled(swapEnabled);
-    if (tui_textSwapFile) tui_textSwapFile->setEnabled(swapEnabled);
-    if (tui_labelSwapSize) tui_labelSwapSize->setEnabled(swapEnabled);
-    if (tui_textSwapSize) tui_textSwapSize->setEnabled(swapEnabled);
-    if (tui_labelSwapMax) tui_labelSwapMax->setEnabled(swapEnabled);
-    if (tui_checkHibernation) tui_checkHibernation->setEnabled(swapEnabled && gui.checkHibernation->isEnabled());
-
-    if (tui_labelZramTitle) tui_labelZramTitle->setEnabled(true);
-    if (tui_checkZram) tui_checkZram->setEnabled(true);
-    if (tui_radioZramPercent) tui_radioZramPercent->setEnabled(zramEnabled);
-    if (tui_radioZramSize) tui_radioZramSize->setEnabled(zramEnabled);
-    if (tui_textZramPercent) tui_textZramPercent->setEnabled(zramEnabled && zramPercent);
-    if (tui_labelZramRecPercent) tui_labelZramRecPercent->setEnabled(zramEnabled && zramPercent);
-    if (tui_textZramSize) tui_textZramSize->setEnabled(zramEnabled && zramSize);
-    if (tui_labelZramRecSize) tui_labelZramRecSize->setEnabled(zramEnabled && zramSize);
 }
 
 void MInstall::renderPageInstallation() noexcept
@@ -2384,107 +2154,6 @@ void MInstall::renderPageConfirm() noexcept
     line++;
     safePrintLine(line++, 2, "Press ENTER to begin installation");
     safePrintLine(line++, 2, "Press BACKSPACE to go back");
-}
-
-void MInstall::renderPageBoot() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    if (tui_comboBoot) {
-        if (tui_comboBoot->count() != gui.comboBoot->count()) {
-            tui_comboBoot->clear();
-            for (int i = 0; i < gui.comboBoot->count(); ++i) {
-                tui_comboBoot->addItem(gui.comboBoot->itemText(i), gui.comboBoot->itemData(i));
-            }
-        }
-        tui_comboBoot->setCurrentIndex(gui.comboBoot->currentIndex());
-    }
-    if (tui_checkBootInstall) {
-        tui_checkBootInstall->setChecked(gui.boxBoot->isChecked());
-    }
-    if (tui_checkBootHostSpecific) {
-        tui_checkBootHostSpecific->setChecked(gui.checkBootHostSpecific->isChecked());
-    }
-
-    const bool bootEnabled = gui.boxBoot->isChecked();
-    if (tui_labelBootLocation) tui_labelBootLocation->setEnabled(bootEnabled);
-    if (tui_comboBoot) tui_comboBoot->setEnabled(bootEnabled);
-    if (tui_radioBootMBR) tui_radioBootMBR->setEnabled(bootEnabled);
-    if (tui_radioBootPBR) tui_radioBootPBR->setEnabled(bootEnabled);
-    if (tui_radioBootESP) tui_radioBootESP->setEnabled(bootEnabled);
-    if (tui_checkBootHostSpecific) tui_checkBootHostSpecific->setEnabled(bootEnabled);
-    if (tui_radioBootMBR) tui_radioBootMBR->setChecked(gui.radioBootMBR->isChecked());
-    if (tui_radioBootPBR) tui_radioBootPBR->setChecked(gui.radioBootPBR->isChecked());
-    if (tui_radioBootESP) tui_radioBootESP->setChecked(gui.radioBootESP->isChecked());
-
-    // Render title
-    if (tui_labelBootTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelBootTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_checkBootInstall) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkBootInstall->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelBootLocation) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelBootLocation->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_comboBoot) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboBoot->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Render radio buttons
-    if (tui_radioBootMBR) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioBootMBR->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_radioBootPBR) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioBootPBR->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_radioBootESP) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioBootESP->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_checkBootHostSpecific) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkBootHostSpecific->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Instructions
-    mvprintw(16, 4, "TAB/UP/DOWN: navigate | SPACE: toggle/select | ENTER: continue");
-
-    // Render any open combo popup LAST so it appears on top of other widgets
-    if (tui_comboBoot) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboBoot->tuiWidget());
-        if (tuiWidget && tuiWidget->isPopupVisible()) {
-            tuiWidget->renderPopup();
-        }
-    }
 }
 
 void MInstall::renderPageReplace() noexcept
@@ -2933,126 +2602,6 @@ void MInstall::renderPagePartitions() noexcept
     }
 }
 
-void MInstall::renderPageSwap() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    syncSwapTuiFromGui();
-
-    // Render title
-    if (tui_labelSwapTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelSwapTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_checkSwapFile) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkSwapFile->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_labelSwapLocation) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelSwapLocation->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textSwapFile) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textSwapFile->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_labelSwapSize) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelSwapSize->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textSwapSize) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textSwapSize->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelSwapMax) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelSwapMax->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelSwapReset) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelSwapReset->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_checkHibernation) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkHibernation->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_labelZramTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelZramTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_checkZram) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkZram->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_radioZramPercent) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioZramPercent->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textZramPercent) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textZramPercent->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelZramRecPercent) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelZramRecPercent->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_radioZramSize) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioZramSize->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textZramSize) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textZramSize->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelZramRecSize) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelZramRecSize->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    mvprintw(20, 2, "TAB/UP/DOWN: navigate | SPACE: toggle | R: reset size");
-    mvprintw(21, 2, "ENTER: continue | Backspace: go back");
-}
-
 void MInstall::renderProgressBar() noexcept
 {
     // Progress bar + status on same line
@@ -3100,12 +2649,6 @@ void MInstall::renderCurrentPage() noexcept
         renderPagePartitions();
     } else if (currentPageIndex == Step::CONFIRM) {
         renderPageConfirm();
-    } else if (currentPageIndex == Step::BOOT) {
-        renderPageBoot();
-    } else if (currentPageIndex == Step::SWAP) {
-        renderPageSwap();
-    } else {
-        mvprintw(5, 5, "Page %d - TUI rendering not yet implemented", currentPageIndex);
     }
 }
 
@@ -3824,259 +3367,6 @@ void MInstall::handleInput(int key) noexcept
         } else if (key == KEY_BACKSPACE) {
             gotoPage(Step::INSTALLATION);  // Go back to installation type selection
         }
-    } else if (currentPageIndex == Step::BOOT) {
-        qtui::TCheckBox* bootInstall = tui_checkBootInstall
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkBootInstall->tuiWidget())
-            : nullptr;
-        qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
-        qtui::TComboBox* comboBoot = tui_comboBoot
-            ? dynamic_cast<qtui::TComboBox*>(tui_comboBoot->tuiWidget())
-            : nullptr;
-        qtui::TCheckBox* hostSpecific = tui_checkBootHostSpecific
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkBootHostSpecific->tuiWidget())
-            : nullptr;
-
-        if (tui_radioBootMBR) {
-            radios[0] = dynamic_cast<qtui::TRadioButton*>(tui_radioBootMBR->tuiWidget());
-        }
-        if (tui_radioBootPBR) {
-            radios[1] = dynamic_cast<qtui::TRadioButton*>(tui_radioBootPBR->tuiWidget());
-        }
-        if (tui_radioBootESP) {
-            radios[2] = dynamic_cast<qtui::TRadioButton*>(tui_radioBootESP->tuiWidget());
-        }
-
-        auto isFocusable = [&](int index) -> bool {
-            switch (index) {
-                case 0: return bootInstall && bootInstall->isEnabled();
-                case 1: return radios[0] && radios[0]->isEnabled();
-                case 2: return radios[1] && radios[1]->isEnabled();
-                case 3: return radios[2] && radios[2]->isEnabled();
-                case 4: return comboBoot && comboBoot->isEnabled();
-                case 5: return hostSpecific && hostSpecific->isEnabled();
-                default: return false;
-            }
-        };
-
-        auto moveFocus = [&](int delta) {
-            int idx = tui_focusBootField;
-            for (int i = 0; i < 6; ++i) {
-                idx = (idx + delta + 6) % 6;
-                if (isFocusable(idx)) {
-                    tui_focusBootField = idx;
-                    break;
-                }
-            }
-        };
-
-        auto applyFocus = [&]() {
-            if (bootInstall) bootInstall->setFocus(tui_focusBootField == 0);
-            if (radios[0]) radios[0]->setFocus(tui_focusBootField == 1);
-            if (radios[1]) radios[1]->setFocus(tui_focusBootField == 2);
-            if (radios[2]) radios[2]->setFocus(tui_focusBootField == 3);
-            if (comboBoot) comboBoot->setFocus(tui_focusBootField == 4);
-            if (hostSpecific) hostSpecific->setFocus(tui_focusBootField == 5);
-        };
-        auto ensureFocus = [&]() {
-            if (!isFocusable(tui_focusBootField)) {
-                moveFocus(1);
-            }
-        };
-
-        if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
-            gotoPage(Step::CONFIRM);
-            return;
-        } else if (key == '\t' || key == KEY_DOWN) {
-            moveFocus(1);
-        } else if (key == KEY_UP) {
-            moveFocus(-1);
-        } else if (key == ' ') {
-            if (tui_focusBootField == 0 && bootInstall) {
-                bootInstall->toggle();
-                gui.boxBoot->setChecked(bootInstall->isChecked());
-            } else if (tui_focusBootField >= 1 && tui_focusBootField <= 3) {
-                const int idx = tui_focusBootField - 1;
-                if (radios[idx]) {
-                    radios[idx]->setChecked(true);
-                    if (idx == 0) gui.radioBootMBR->setChecked(true);
-                    if (idx == 1) gui.radioBootPBR->setChecked(true);
-                    if (idx == 2) gui.radioBootESP->setChecked(true);
-                }
-            } else if (tui_focusBootField == 5 && hostSpecific) {
-                hostSpecific->toggle();
-                gui.checkBootHostSpecific->setChecked(hostSpecific->isChecked());
-            }
-        } else if (tui_focusBootField == 4 && comboBoot) {
-            comboBoot->handleKey(key);
-            gui.comboBoot->setCurrentIndex(comboBoot->currentIndex());
-        }
-
-        if (key == '\n' || key == KEY_ENTER) {
-            if (tui_focusBootField == 4 && comboBoot && comboBoot->isPopupVisible()) {
-                comboBoot->handleKey(key);
-            } else {
-                gotoPage(Step::SWAP);
-            }
-        }
-
-        ensureFocus();
-        applyFocus();
-    } else if (currentPageIndex == Step::SWAP) {
-        qtui::TCheckBox* swapCheck = tui_checkSwapFile
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkSwapFile->tuiWidget())
-            : nullptr;
-        qtui::TLineEdit* swapFileEdit = tui_textSwapFile
-            ? dynamic_cast<qtui::TLineEdit*>(tui_textSwapFile->tuiWidget())
-            : nullptr;
-        qtui::TLineEdit* swapSizeEdit = tui_textSwapSize
-            ? dynamic_cast<qtui::TLineEdit*>(tui_textSwapSize->tuiWidget())
-            : nullptr;
-        qtui::TCheckBox* hibernationCheck = tui_checkHibernation
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkHibernation->tuiWidget())
-            : nullptr;
-        qtui::TCheckBox* zramCheck = tui_checkZram
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkZram->tuiWidget())
-            : nullptr;
-        qtui::TRadioButton* zramPercentRadio = tui_radioZramPercent
-            ? dynamic_cast<qtui::TRadioButton*>(tui_radioZramPercent->tuiWidget())
-            : nullptr;
-        qtui::TLineEdit* zramPercentEdit = tui_textZramPercent
-            ? dynamic_cast<qtui::TLineEdit*>(tui_textZramPercent->tuiWidget())
-            : nullptr;
-        qtui::TRadioButton* zramSizeRadio = tui_radioZramSize
-            ? dynamic_cast<qtui::TRadioButton*>(tui_radioZramSize->tuiWidget())
-            : nullptr;
-        qtui::TLineEdit* zramSizeEdit = tui_textZramSize
-            ? dynamic_cast<qtui::TLineEdit*>(tui_textZramSize->tuiWidget())
-            : nullptr;
-
-        auto isFocusable = [&](int index) -> bool {
-            switch (index) {
-                case 0: return swapCheck && swapCheck->isEnabled();
-                case 1: return swapFileEdit && swapFileEdit->isEnabled();
-                case 2: return swapSizeEdit && swapSizeEdit->isEnabled();
-                case 3: return hibernationCheck && hibernationCheck->isEnabled();
-                case 4: return zramCheck && zramCheck->isEnabled();
-                case 5: return zramPercentRadio && zramPercentRadio->isEnabled();
-                case 6: return zramPercentEdit && zramPercentEdit->isEnabled();
-                case 7: return zramSizeRadio && zramSizeRadio->isEnabled();
-                case 8: return zramSizeEdit && zramSizeEdit->isEnabled();
-                default: return false;
-            }
-        };
-
-        auto moveFocus = [&](int delta) {
-            int idx = tui_focusSwap;
-            for (int i = 0; i < 9; ++i) {
-                idx = (idx + delta + 9) % 9;
-                if (isFocusable(idx)) {
-                    tui_focusSwap = idx;
-                    break;
-                }
-            }
-        };
-
-        auto applyFocus = [&]() {
-            if (swapCheck) swapCheck->setFocus(tui_focusSwap == 0);
-            if (swapFileEdit) swapFileEdit->setFocus(tui_focusSwap == 1);
-            if (swapSizeEdit) swapSizeEdit->setFocus(tui_focusSwap == 2);
-            if (hibernationCheck) hibernationCheck->setFocus(tui_focusSwap == 3);
-            if (zramCheck) zramCheck->setFocus(tui_focusSwap == 4);
-            if (zramPercentRadio) zramPercentRadio->setFocus(tui_focusSwap == 5);
-            if (zramPercentEdit) zramPercentEdit->setFocus(tui_focusSwap == 6);
-            if (zramSizeRadio) zramSizeRadio->setFocus(tui_focusSwap == 7);
-            if (zramSizeEdit) zramSizeEdit->setFocus(tui_focusSwap == 8);
-        };
-
-        auto ensureFocus = [&]() {
-            if (!isFocusable(tui_focusSwap)) {
-                moveFocus(1);
-            }
-        };
-
-        const bool swapFocusIsEdit = (tui_focusSwap == 1 || tui_focusSwap == 2 || tui_focusSwap == 6 || tui_focusSwap == 8);
-        if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !swapFocusIsEdit)) {
-            gotoPage(Step::BOOT);
-            return;
-        }
-        if (key == 27 && swapFocusIsEdit) {
-            moveFocus(1);
-            ensureFocus();
-            applyFocus();
-            return;
-        }
-        if (key == '\n' || key == KEY_ENTER) {
-            gotoPage(currentPageIndex + 1);
-            return;
-        }
-
-        if (key == '\t' || key == KEY_DOWN) {
-            moveFocus(1);
-        } else if (key == KEY_UP) {
-            moveFocus(-1);
-        } else if (key == 'r' || key == 'R') {
-            gui.pushSwapSizeReset->click();
-            syncSwapTuiFromGui();
-        } else if (key == ' ') {
-            if (tui_focusSwap == 0 && swapCheck) {
-                swapCheck->toggle();
-                gui.boxSwapFile->setChecked(swapCheck->isChecked());
-                if (swapman) {
-                    swapman->updateBounds();
-                }
-                syncSwapTuiFromGui();
-            } else if (tui_focusSwap == 3 && hibernationCheck) {
-                hibernationCheck->toggle();
-                gui.checkHibernation->setChecked(hibernationCheck->isChecked());
-                syncSwapTuiFromGui();
-            } else if (tui_focusSwap == 4 && zramCheck) {
-                zramCheck->toggle();
-                gui.boxSwapZram->setChecked(zramCheck->isChecked());
-                syncSwapTuiFromGui();
-            } else if (tui_focusSwap == 5 && zramPercentRadio) {
-                zramPercentRadio->setChecked(true);
-                gui.radioZramPercent->setChecked(true);
-                syncSwapTuiFromGui();
-            } else if (tui_focusSwap == 7 && zramSizeRadio) {
-                zramSizeRadio->setChecked(true);
-                gui.radioZramSize->setChecked(true);
-                syncSwapTuiFromGui();
-            }
-        } else if (tui_focusSwap == 1 && swapFileEdit) {
-            swapFileEdit->handleKey(key);
-            gui.textSwapFile->setText(swapFileEdit->text());
-            if (swapman) {
-                swapman->updateBounds();
-            }
-            syncSwapTuiFromGui();
-        } else if (tui_focusSwap == 2 && swapSizeEdit) {
-            swapSizeEdit->handleKey(key);
-            bool ok = false;
-            const int value = swapSizeEdit->text().toInt(&ok);
-            if (ok && value > 0) {
-                gui.spinSwapSize->setValue(value);
-            }
-            syncSwapTuiFromGui();
-        } else if (tui_focusSwap == 6 && zramPercentEdit) {
-            zramPercentEdit->handleKey(key);
-            bool ok = false;
-            const int value = zramPercentEdit->text().toInt(&ok);
-            if (ok && value > 0) {
-                gui.spinZramPercent->setValue(value);
-            }
-            syncSwapTuiFromGui();
-        } else if (tui_focusSwap == 8 && zramSizeEdit) {
-            zramSizeEdit->handleKey(key);
-            bool ok = false;
-            const int value = zramSizeEdit->text().toInt(&ok);
-            if (ok && value > 0) {
-                gui.spinZramSize->setValue(value);
-            }
-            syncSwapTuiFromGui();
-        }
-
-        ensureFocus();
-        applyFocus();
     }
 
 }
@@ -4303,129 +3593,5 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
                 }
             }
         }
-    } else if (currentPageIndex == Step::SWAP) {
-        qtui::TCheckBox* swapCheck = tui_checkSwapFile
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkSwapFile->tuiWidget())
-            : nullptr;
-        qtui::TLineEdit* swapFileEdit = tui_textSwapFile
-            ? dynamic_cast<qtui::TLineEdit*>(tui_textSwapFile->tuiWidget())
-            : nullptr;
-        qtui::TLineEdit* swapSizeEdit = tui_textSwapSize
-            ? dynamic_cast<qtui::TLineEdit*>(tui_textSwapSize->tuiWidget())
-            : nullptr;
-        qtui::TCheckBox* hibernationCheck = tui_checkHibernation
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkHibernation->tuiWidget())
-            : nullptr;
-        qtui::TCheckBox* zramCheck = tui_checkZram
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkZram->tuiWidget())
-            : nullptr;
-        qtui::TRadioButton* zramPercentRadio = tui_radioZramPercent
-            ? dynamic_cast<qtui::TRadioButton*>(tui_radioZramPercent->tuiWidget())
-            : nullptr;
-        qtui::TLineEdit* zramPercentEdit = tui_textZramPercent
-            ? dynamic_cast<qtui::TLineEdit*>(tui_textZramPercent->tuiWidget())
-            : nullptr;
-        qtui::TRadioButton* zramSizeRadio = tui_radioZramSize
-            ? dynamic_cast<qtui::TRadioButton*>(tui_radioZramSize->tuiWidget())
-            : nullptr;
-        qtui::TLineEdit* zramSizeEdit = tui_textZramSize
-            ? dynamic_cast<qtui::TLineEdit*>(tui_textZramSize->tuiWidget())
-            : nullptr;
-
-        auto applyFocus = [&]() {
-            if (swapCheck) swapCheck->setFocus(tui_focusSwap == 0);
-            if (swapFileEdit) swapFileEdit->setFocus(tui_focusSwap == 1);
-            if (swapSizeEdit) swapSizeEdit->setFocus(tui_focusSwap == 2);
-            if (hibernationCheck) hibernationCheck->setFocus(tui_focusSwap == 3);
-            if (zramCheck) zramCheck->setFocus(tui_focusSwap == 4);
-            if (zramPercentRadio) zramPercentRadio->setFocus(tui_focusSwap == 5);
-            if (zramPercentEdit) zramPercentEdit->setFocus(tui_focusSwap == 6);
-            if (zramSizeRadio) zramSizeRadio->setFocus(tui_focusSwap == 7);
-            if (zramSizeEdit) zramSizeEdit->setFocus(tui_focusSwap == 8);
-        };
-
-        if (swapCheck && swapCheck->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 0;
-            gui.boxSwapFile->setChecked(swapCheck->isChecked());
-            if (swapman) {
-                swapman->updateBounds();
-            }
-            syncSwapTuiFromGui();
-        } else if (swapFileEdit && swapFileEdit->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 1;
-        } else if (swapSizeEdit && swapSizeEdit->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 2;
-        } else if (hibernationCheck && hibernationCheck->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 3;
-            gui.checkHibernation->setChecked(hibernationCheck->isChecked());
-            syncSwapTuiFromGui();
-        } else if (zramCheck && zramCheck->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 4;
-            gui.boxSwapZram->setChecked(zramCheck->isChecked());
-            syncSwapTuiFromGui();
-        } else if (zramPercentRadio && zramPercentRadio->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 5;
-            gui.radioZramPercent->setChecked(true);
-            syncSwapTuiFromGui();
-        } else if (zramPercentEdit && zramPercentEdit->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 6;
-        } else if (zramSizeRadio && zramSizeRadio->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 7;
-            gui.radioZramSize->setChecked(true);
-            syncSwapTuiFromGui();
-        } else if (zramSizeEdit && zramSizeEdit->handleMouse(mouseY, mouseX)) {
-            tui_focusSwap = 8;
-        }
-
-        applyFocus();
-    } else if (currentPageIndex == Step::BOOT) {
-        qtui::TCheckBox* bootInstall = tui_checkBootInstall
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkBootInstall->tuiWidget())
-            : nullptr;
-        qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
-        qtui::TComboBox* comboBoot = tui_comboBoot
-            ? dynamic_cast<qtui::TComboBox*>(tui_comboBoot->tuiWidget())
-            : nullptr;
-        qtui::TCheckBox* hostSpecific = tui_checkBootHostSpecific
-            ? dynamic_cast<qtui::TCheckBox*>(tui_checkBootHostSpecific->tuiWidget())
-            : nullptr;
-
-        if (tui_radioBootMBR) {
-            radios[0] = dynamic_cast<qtui::TRadioButton*>(tui_radioBootMBR->tuiWidget());
-        }
-        if (tui_radioBootPBR) {
-            radios[1] = dynamic_cast<qtui::TRadioButton*>(tui_radioBootPBR->tuiWidget());
-        }
-        if (tui_radioBootESP) {
-            radios[2] = dynamic_cast<qtui::TRadioButton*>(tui_radioBootESP->tuiWidget());
-        }
-
-        if (bootInstall && bootInstall->handleMouse(mouseY, mouseX)) {
-            tui_focusBootField = 0;
-            gui.boxBoot->setChecked(bootInstall->isChecked());
-        } else if (comboBoot && comboBoot->handleMouse(mouseY, mouseX)) {
-            tui_focusBootField = 4;
-            gui.comboBoot->setCurrentIndex(comboBoot->currentIndex());
-        } else if (hostSpecific && hostSpecific->handleMouse(mouseY, mouseX)) {
-            tui_focusBootField = 5;
-            gui.checkBootHostSpecific->setChecked(hostSpecific->isChecked());
-        } else {
-            for (int i = 0; i < 3; ++i) {
-                if (radios[i] && radios[i]->handleMouse(mouseY, mouseX)) {
-                    tui_focusBootField = i + 1;
-                    if (i == 0) gui.radioBootMBR->setChecked(true);
-                    if (i == 1) gui.radioBootPBR->setChecked(true);
-                    if (i == 2) gui.radioBootESP->setChecked(true);
-                    break;
-                }
-            }
-        }
-
-        if (bootInstall) bootInstall->setFocus(tui_focusBootField == 0);
-        if (radios[0]) radios[0]->setFocus(tui_focusBootField == 1);
-        if (radios[1]) radios[1]->setFocus(tui_focusBootField == 2);
-        if (radios[2]) radios[2]->setFocus(tui_focusBootField == 3);
-        if (comboBoot) comboBoot->setFocus(tui_focusBootField == 4);
-        if (hostSpecific) hostSpecific->setFocus(tui_focusBootField == 5);
     }
 }
