@@ -7,7 +7,7 @@ The wrapper library automatically detects whether to use GUI or TUI mode based o
 ### Test Program
 
 ```bash
-cd src/ui/build
+cd _build_/src/ui/Release
 
 # GUI mode (if DISPLAY is set)
 ./test-wrapper --gui
@@ -38,7 +38,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY ./test-wrapper
 ### Method 3: SSH to headless system
 ```bash
 ssh user@server
-cd /path/to/gazelle-installer/src/ui/build
+cd /path/to/gazelle-installer/_build_/src/ui/Release
 ./test-wrapper  # Will auto-detect TUI mode
 ```
 
@@ -98,6 +98,6 @@ Make sure you're running with `--tui` flag or without DISPLAY environment variab
 ### Linking errors
 Ensure qtui library is built:
 ```bash
-cd ../../qtui
-cmake --build build
+# From the repository root
+./build.sh all
 ```

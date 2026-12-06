@@ -6,35 +6,35 @@ Unified widget library that works in both GUI (Qt Widgets) and TUI (ncurses) mod
 
 ### Build
 ```bash
-cd src/ui
-cmake -B build && cmake --build build
+# From the repository root
+./build.sh all
 ```
 
 ### Test
 
 **Interactive menu:**
 ```bash
-./run-tests.sh
+./src/ui/run-tests.sh
 ```
 
 **Force TUI mode (recommended for testing CLI):**
 ```bash
-./build/test-wrapper --tui
+./_build_/src/ui/Release/test-wrapper --tui
 ```
 
 **Force GUI mode:**
 ```bash
-./build/test-wrapper --gui
+./_build_/src/ui/Release/test-wrapper --gui
 ```
 
 **Auto-detect:**
 ```bash
-./build/test-wrapper
+./_build_/src/ui/Release/test-wrapper
 ```
 
 **Alternative: Unset DISPLAY**
 ```bash
-env -u DISPLAY ./build/test-wrapper
+env -u DISPLAY ./_build_/src/ui/Release/test-wrapper
 ```
 
 ## Command-Line Options

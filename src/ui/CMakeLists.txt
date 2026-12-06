@@ -57,5 +57,4 @@ target_link_libraries(test-wrapper
         Qt6::Core
         Qt6::Widgets
         qtui
-        ncurses
 )

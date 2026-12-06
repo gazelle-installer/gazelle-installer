@@ -86,28 +86,26 @@ qtui/
 ### Building
 
 ```bash
-cd qtui
-mkdir build && cd build
-cmake ..
-make
+# From the repository root
+./build.sh all
 ```
 
 ### Testing
 
 ```bash
 # Run individual widget tests
-./build/tests/test-tui MessageBox::critical nullptr "Error" "Test"
-./build/tests/test-tui CheckBox "Enable encryption"
-./build/tests/test-tui ComboBox "Option1,Option2,Option3" 0
+./_build_/qtui/tests/Release/test-tui MessageBox::critical nullptr "Error" "Test"
+./_build_/qtui/tests/Release/test-tui CheckBox "Enable encryption"
+./_build_/qtui/tests/Release/test-tui ComboBox "Option1,Option2,Option3" 0
 
 # Or use the interactive test script
-./tests/run-tests.sh
+./qtui/tests/run-tests.sh
 ```
 
 ### Installation
 
 ```bash
-sudo make install
+sudo cmake --install _build_/qtui --config Release
 ```
 
 Installs:

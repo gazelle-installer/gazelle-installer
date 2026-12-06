@@ -5,9 +5,11 @@ echo "UI Wrapper Library Test"
 echo "========================================="
 echo ""
 
-if [ ! -f build/test-wrapper ]; then
+cd "$(dirname "$0")/../.." || exit 1
+test_program=./_build_/src/ui/Release/test-wrapper
+if [ ! -x "$test_program" ]; then
     echo "Error: test-wrapper not built!"
-    echo "Run: cmake -B build && cmake --build build"
+    echo "Run: ./build.sh all from the repository root"
     exit 1
 fi
 
@@ -22,17 +24,17 @@ case $choice in
     1)
         echo ""
         echo "=== Running in GUI mode ==="
-        ./build/test-wrapper --gui
+        "$test_program" --gui
         ;;
     2)
         echo ""
         echo "=== Running in TUI mode ==="
-        ./build/test-wrapper --tui
+        "$test_program" --tui
         ;;
     3)
         echo ""
         echo "=== Auto-detecting mode ==="
-        ./build/test-wrapper
+        "$test_program"
         ;;
     *)
         echo "Invalid choice"

@@ -1,10 +1,10 @@
 #include "qtui/application.h"
-#include "qtui/groupbox.h"
-#include "qtui/radiobutton.h"
-#include "qtui/combobox.h"
-#include "qtui/checkbox.h"
-#include "qtui/pushbutton.h"
-#include "qtui/messagebox.h"
+#include "qtui/tgroupbox.h"
+#include "qtui/tradiobutton.h"
+#include "qtui/tcombobox.h"
+#include "qtui/tcheckbox.h"
+#include "qtui/tpushbutton.h"
+#include "qtui/tmessagebox.h"
 #include <QCoreApplication>
 #include <ncurses.h>
 
@@ -12,8 +12,8 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     
-    auto *tuiApp = qtui::Application::instance();
-    tuiApp->enableMouse();
+    qtui::Application tuiApp(argc, argv);
+    tuiApp.enableMouse();
     
     // Partition options group
     qtui::TGroupBox partitionGroup;
@@ -90,16 +90,16 @@ int main(int argc, char *argv[])
         summary += QString("Encryption: %1\n").arg(
             enableEncryption.isChecked() ? "Enabled" : "Disabled");
         
-        qtui::MessageBox msgBox;
-        msgBox.setIcon(qtui::MessageBox::Question);
+        qtui::TMessageBox msgBox;
+        msgBox.setIcon(qtui::TMessageBox::Question);
         msgBox.setWindowTitle("Confirm Installation");
         msgBox.setText(summary + "\nProceed with installation?");
-        msgBox.setStandardButtons(qtui::MessageBox::Yes | qtui::MessageBox::No);
-        msgBox.setDefaultButton(qtui::MessageBox::No);
+        msgBox.setStandardButtons(qtui::TMessageBox::Yes | qtui::TMessageBox::No);
+        msgBox.setDefaultButton(qtui::TMessageBox::No);
         
         auto result = msgBox.exec();
-        if (result == qtui::MessageBox::Yes) {
-            qtui::MessageBox::information(nullptr, "Success", 
+        if (result == qtui::TMessageBox::Yes) {
+            qtui::TMessageBox::information(nullptr, "Success",
                                         "Installation started!");
             running = false;
         }

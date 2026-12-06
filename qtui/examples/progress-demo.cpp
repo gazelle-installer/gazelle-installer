@@ -1,7 +1,7 @@
 #include "qtui/application.h"
-#include "qtui/progressbar.h"
-#include "qtui/label.h"
-#include "qtui/pushbutton.h"
+#include "qtui/tprogressbar.h"
+#include "qtui/tlabel.h"
+#include "qtui/tpushbutton.h"
 #include <QCoreApplication>
 #include <ncurses.h>
 
@@ -10,7 +10,7 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     
-    auto *tuiApp = qtui::Application::instance();
+    qtui::Application tuiApp(argc, argv);
     
     qtui::TLabel titleLabel;
     titleLabel.setText("File Download Progress");

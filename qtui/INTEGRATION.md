@@ -7,11 +7,10 @@ This guide shows how to integrate the QTUI library into your own Qt projects.
 ### Option 1: System-Wide Installation
 
 ```bash
-cd qtui
-mkdir build && cd build
-cmake ..
-make
-sudo make install
+# From the repository root
+cmake -S qtui -B _build_/qtui-standalone
+cmake --build _build_/qtui-standalone
+sudo cmake --install _build_/qtui-standalone
 ```
 
 This installs:

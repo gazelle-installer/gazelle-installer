@@ -41,14 +41,12 @@ target_include_directories(qtui
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
-    PRIVATE
-        ${CURSES_INCLUDE_DIR}
+        ${CURSES_INCLUDE_DIRS}
 )
 
 target_link_libraries(qtui
     PUBLIC
         Qt6::Core
-    PRIVATE
         ncursesw
 )
 

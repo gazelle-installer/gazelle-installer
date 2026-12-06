@@ -203,15 +203,14 @@ Single-line text input widget with cursor:
 ### Build Instructions
 
 ```bash
-mkdir build && cd build
-cmake ..
-cmake --build .
+# From the repository root
+./build.sh all
 ```
 
 ### Installation
 
 ```bash
-cmake --build . --target install
+cmake --install _build_/qtui --config Release
 ```
 
 ## Usage Example
@@ -251,26 +250,26 @@ Run the test harness to see individual widgets:
 
 ```bash
 # MessageBox dialogs
-./build/tests/test-tui MessageBox::critical nullptr "Error" "Failed!"
-./build/tests/test-tui MessageBox::yesno nullptr "Confirm" "Proceed?"
+./_build_/qtui/tests/Release/test-tui MessageBox::critical nullptr "Error" "Failed!"
+./_build_/qtui/tests/Release/test-tui MessageBox::yesno nullptr "Confirm" "Proceed?"
 
 # Input widgets
-./build/tests/test-tui CheckBox "Enable encryption"
-./build/tests/test-tui RadioButton "Option A,Option B,Option C" 1
-./build/tests/test-tui PushButton "Submit"
+./_build_/qtui/tests/Release/test-tui CheckBox "Enable encryption"
+./_build_/qtui/tests/Release/test-tui RadioButton "Option A,Option B,Option C" 1
+./_build_/qtui/tests/Release/test-tui PushButton "Submit"
 
 # Text widgets
-./build/tests/test-tui Label "Centered Text" center 40
-./build/tests/test-tui LineEdit "Hello World"
-./build/tests/test-tui LineEdit "" password
+./_build_/qtui/tests/Release/test-tui Label "Centered Text" center 40
+./_build_/qtui/tests/Release/test-tui LineEdit "Hello World"
+./_build_/qtui/tests/Release/test-tui LineEdit "" password
 
 # Selection and progress
-./build/tests/test-tui ComboBox "Boot MBR,Boot PBR,Boot ESP" 0
-./build/tests/test-tui ProgressBar 75
+./_build_/qtui/tests/Release/test-tui ComboBox "Boot MBR,Boot PBR,Boot ESP" 0
+./_build_/qtui/tests/Release/test-tui ProgressBar 75
 
 # Container widgets
-./build/tests/test-tui GroupBox "Encryption Settings"
-./build/tests/test-tui Dialog "Confirm Action"
+./_build_/qtui/tests/Release/test-tui GroupBox "Encryption Settings"
+./_build_/qtui/tests/Release/test-tui Dialog "Confirm Action"
 ```
 
 Or run the interactive test script:

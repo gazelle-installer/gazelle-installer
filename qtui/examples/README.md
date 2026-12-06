@@ -5,10 +5,9 @@ This directory contains example applications demonstrating how to use the QTUI l
 ## Building Examples
 
 ```bash
-cd qtui/examples
-mkdir build && cd build
-cmake ..
-make
+# From the repository root
+cmake -S qtui/examples -B _build_/examples
+cmake --build _build_/examples
 ```
 
 ## Available Examples
@@ -22,7 +21,7 @@ Demonstrates:
 - Focus management
 - Form validation
 
-Run: `./login-form`
+Run: `./_build_/examples/login-form`
 
 ### 2. installer-settings
 Demonstrates:
@@ -32,7 +31,7 @@ Demonstrates:
 - Multiple grouped sections
 - Complex layout
 
-Run: `./installer-settings`
+Run: `./_build_/examples/installer-settings`
 
 ### 3. progress-demo
 Demonstrates:
@@ -42,7 +41,7 @@ Demonstrates:
 - Dynamic label updates
 - Cancellable operations
 
-Run: `./progress-demo`
+Run: `./_build_/examples/progress-demo`
 
 ## Integration Notes
 

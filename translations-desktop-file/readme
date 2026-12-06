@@ -19,8 +19,8 @@ initial setup
 
 ./get_translations will be used to update po files from transifex.
 after ./get_translations, run "make desktop" to generate new desktop files and then 
-copy those from the build folder to the usual place in the git repo.
-make clean will remove build folder and files.
+copy those from ../_build_/translations-desktop-file to the usual place in the git repo.
+make clean will remove that output directory.
 
 get_original_strings and push_original_strings is a one-time deal.  after strings are uploaded to transifex it should
 not be used anymore.  same for updating po files.  those will come from transifex.

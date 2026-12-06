@@ -63,7 +63,7 @@ case "${1:-all}" in
 		echo "Options:"
 		echo "  --arch        Build Arch Linux package using makepkg"
 		echo "Commands:"
-		echo "  clean        - Ultimate clean (rm -rf build)"
+		echo "  clean        - Remove _build_"
 		echo "  configure    - Configure only"
 		echo "  make-clean   - Clean build artifacts only"
 		echo "  make         - Build only"

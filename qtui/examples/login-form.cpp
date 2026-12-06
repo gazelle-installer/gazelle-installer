@@ -1,8 +1,8 @@
 #include "qtui/application.h"
-#include "qtui/messagebox.h"
-#include "qtui/checkbox.h"
-#include "qtui/lineedit.h"
-#include "qtui/pushbutton.h"
+#include "qtui/tmessagebox.h"
+#include "qtui/tcheckbox.h"
+#include "qtui/tlineedit.h"
+#include "qtui/tpushbutton.h"
 #include <QCoreApplication>
 #include <ncurses.h>
 
@@ -11,8 +11,8 @@ int main(int argc, char *argv[])
     QCoreApplication app(argc, argv);
     
     // Initialize TUI application
-    auto *tuiApp = qtui::Application::instance();
-    tuiApp->enableMouse();
+    qtui::Application tuiApp(argc, argv);
+    tuiApp.enableMouse();
     
     // Create widgets
     qtui::TLineEdit nameEdit;
@@ -48,14 +48,14 @@ int main(int argc, char *argv[])
     
     QObject::connect(&loginButton, &qtui::TPushButton::clicked, [&]() {
         if (nameEdit.text().isEmpty() || passwordEdit.text().isEmpty()) {
-            qtui::MessageBox::warning(nullptr, "Validation Error", 
+            qtui::TMessageBox::warning(nullptr, "Validation Error",
                                      "Please enter both name and password");
         } else {
             QString msg = QString("Welcome, %1!").arg(nameEdit.text());
             if (rememberMe.isChecked()) {
                 msg += "\n(Session will be remembered)";
             }
-            qtui::MessageBox::information(nullptr, "Login Successful", msg);
+            qtui::TMessageBox::information(nullptr, "Login Successful", msg);
             running = false;
         }
     });

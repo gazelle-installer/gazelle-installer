@@ -2,7 +2,7 @@
 
 PKGNAM := $(basename $(dirname $(pwd)))-desktop
 
-BUILD  := ././build
+BUILD  := ../_build_/translations-desktop-file
 PO_DIR := ./po
 XDGDIR := ./desktop-in
 

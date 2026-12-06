@@ -9,7 +9,7 @@ echo "Press ESC to cancel"
 echo ""
 read -p "Press Enter to start test..." 
 
-cd "$(dirname "$0")/../build/tests"
+cd "$(dirname "$0")/../../_build_/qtui/tests/Release" || exit 1
 ./test-tui MessageBox::critical nullptr "Error" "Something went wrong!"
 
 echo ""
