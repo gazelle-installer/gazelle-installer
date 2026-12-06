@@ -1131,7 +1131,7 @@ void MInstall::gotoPage(int next) noexcept
         mvprintw(0, 0, "%s (TUI Mode) - Press ESC to quit (Ctrl-P = Back, Ctrl-N = Next)", QApplication::applicationDisplayName().toUtf8().constData());
         mvprintw(1, 0, "========================================================");
         renderCurrentPage();
-        
+
         // Show different footer based on page
         int maxY, maxX;
         getmaxyx(stdscr, maxY, maxX);
@@ -1141,7 +1141,7 @@ void MInstall::gotoPage(int next) noexcept
         } else {
             mvprintw(maxY - 1, 0, "SPACE: Toggle | ESC: Quit | Ctrl-P: Back | Ctrl-N: Next");
         }
-        
+
         refresh();
     }
 
@@ -1468,7 +1468,7 @@ void MInstall::renderProgressBar() noexcept
     const int value = qBound(0, gui.progInstall->value(), maxVal);
     const int filled = (value * barWidth) / maxVal;
     const int percent = (value * 100) / maxVal;
-    
+
     QString status = gui.progInstall->format();
     if (status.contains("%p"_L1)) {
         status.replace("%p"_L1, QString::number(percent));
@@ -1476,13 +1476,13 @@ void MInstall::renderProgressBar() noexcept
     if (status.isEmpty()) {
         status = tr("Installing...");
     }
-    
+
     // Add spinner inside the progress bar between filled and empty portions
     const char spinnerChars[] = "|/-\\";
     const char spin = spinnerChars[tui_spinnerTick % 4];
-    
+
     QString bar = "["_L1 + QString(filled, '#') + spin + QString(barWidth - filled, ' ') + "]"_L1;
-    
+
     const QString line = QString("%1 %2").arg(bar, status);
     mvaddstr(3, 2, line.left(qMax(0, COLS - 3)).toUtf8().constData());
 }

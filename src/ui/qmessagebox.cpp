@@ -39,7 +39,7 @@ QMessageBox::StandardButton QMessageBox::showMessageBox(QWidget* parent, Icon ic
             case Question: qtIcon = ::QMessageBox::Question; break;
             default: break;
         }
-        
+
         ::QMessageBox dialog(qtIcon, title, text, toQtButtons(buttons), parent);
         dialog.setDefaultButton(toQtButton(defaultButton));
         return fromQtButton(static_cast<::QMessageBox::StandardButton>(dialog.exec()));
@@ -52,7 +52,7 @@ QMessageBox::StandardButton QMessageBox::showMessageBox(QWidget* parent, Icon ic
             case Question: tuiIcon = qtui::TMessageBox::Question; break;
             default: break;
         }
-        
+
         qtui::TMessageBox::StandardButton result;
         if (tuiIcon == qtui::TMessageBox::Critical) {
             result = qtui::TMessageBox::critical(nullptr, title, text, toTuiButtons(buttons), toTuiButton(defaultButton));
@@ -62,7 +62,7 @@ QMessageBox::StandardButton QMessageBox::showMessageBox(QWidget* parent, Icon ic
             // Both Information and Question use information
             result = qtui::TMessageBox::information(nullptr, title, text, toTuiButtons(buttons), toTuiButton(defaultButton));
         }
-        
+
         return fromTuiButton(result);
     }
 }

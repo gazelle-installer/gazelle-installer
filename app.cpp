@@ -155,7 +155,7 @@ int main(int argc, char *argv[])
             "Page names: %1").arg(Wizard::pageNames().join(u", "_s)), QObject::tr("<page-name>")}});
     parser.addPositionalArgument(u"config-file"_s, QObject::tr("Load a configuration file as specified by <config-file>."), u"<config-file>"_s);
     parser.process(a);
-    
+
     // Force TUI mode if --tui flag is present or no display server detected
     if (isTuiMode || parser.isSet(u"tui"_s)) {
         ui::Context::forceTUI();
@@ -188,7 +188,7 @@ int main(int argc, char *argv[])
                 msgbox.exec();
             } else {
                 // TUI mode - use wrapper
-                ui::QMessageBox::critical(nullptr, 
+                ui::QMessageBox::critical(nullptr,
                     QObject::tr("Error"),
                     QObject::tr("The installer appears to be running already.\nPlease close it if possible, or run 'pkill minstall' in terminal."));
             }
@@ -283,7 +283,7 @@ int main(int argc, char *argv[])
             int maxY, maxX;
             getmaxyx(stdscr, maxY, maxX);
             (void)maxX;
-            
+
             // Show different footer based on page
             if (minstall.getCurrentPage() == Wizard::TIPS) {
                 mvprintw(maxY - 1, 0, "Installation in progress - please wait");

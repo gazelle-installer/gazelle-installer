@@ -46,7 +46,7 @@ bool Context::detectXDisplay()
 {
     const char* display = std::getenv("DISPLAY");
     const char* wayland = std::getenv("WAYLAND_DISPLAY");
-    
+
     return (display && display[0] != '\0') || (wayland && wayland[0] != '\0');
 }
 

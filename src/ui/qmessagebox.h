@@ -18,7 +18,7 @@ public:
         No         = 0x00010000
     };
     Q_DECLARE_FLAGS(StandardButtons, StandardButton)
-    
+
     enum Icon {
         NoIcon = 0,
         Information = 1,
@@ -26,29 +26,29 @@ public:
         Critical = 3,
         Question = 4
     };
-    
+
     static StandardButton critical(QWidget* parent, const QString& title, const QString& text,
                                    StandardButtons buttons = Ok, StandardButton defaultButton = NoButton);
-    
+
     static StandardButton warning(QWidget* parent, const QString& title, const QString& text,
                                   StandardButtons buttons = Ok, StandardButton defaultButton = NoButton);
-    
+
     static StandardButton information(QWidget* parent, const QString& title, const QString& text,
                                       StandardButtons buttons = Ok, StandardButton defaultButton = NoButton);
-    
+
     static StandardButton question(QWidget* parent, const QString& title, const QString& text,
-                                   StandardButtons buttons = StandardButtons(Yes | No), 
+                                   StandardButtons buttons = StandardButtons(Yes | No),
                                    StandardButton defaultButton = NoButton);
 
 private:
-    static StandardButton showMessageBox(QWidget* parent, Icon icon, const QString& title, 
-                                        const QString& text, StandardButtons buttons, 
+    static StandardButton showMessageBox(QWidget* parent, Icon icon, const QString& title,
+                                        const QString& text, StandardButtons buttons,
                                         StandardButton defaultButton);
-    
+
     static ::QMessageBox::StandardButton toQtButton(StandardButton button);
     static ::QMessageBox::StandardButtons toQtButtons(StandardButtons buttons);
     static StandardButton fromQtButton(::QMessageBox::StandardButton button);
-    
+
     static qtui::TMessageBox::StandardButton toTuiButton(StandardButton button);
     static qtui::TMessageBox::StandardButtons toTuiButtons(StandardButtons buttons);
     static StandardButton fromTuiButton(qtui::TMessageBox::StandardButton button);

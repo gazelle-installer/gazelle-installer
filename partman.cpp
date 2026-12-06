@@ -274,7 +274,7 @@ PartMan::~PartMan()
 }
 
 void PartMan::scan(Device *drvstart)
-{   
+{
 	//check for ventoy
 	QString ventoycheck;
 	QString ventoydevice;
@@ -287,7 +287,7 @@ void PartMan::scan(Device *drvstart)
         //qDebug() << "ventoydevice " << ventoydevice;
         ventoydevice = ventoydevice.remove("\t").remove("\n").section(":",1,1).trimmed().remove("(").remove(")");
         //qDebug() << "ventoydevice " << ventoydevice;
-        
+
 	}
 
     QStringList cargs({u"-T"_s, u"-bJo"_s,
