@@ -15,6 +15,7 @@
 #include <QTextBrowser>
 #include <QTreeWidget>
 #include <QTimer>
+#include <algorithm>
 #include <cstdio>
 
 #include "bootman.h"
@@ -22,6 +23,7 @@
 #include "minstall.h"
 #include "msettings.h"
 #include "ui/context.h"
+#include "ui/itemeditor.h"
 #include "ui/qtform.h"
 #include "ui/tuishell.h"
 #include <ncurses.h>
@@ -104,6 +106,83 @@ static void checkPageEditors(const MInstall &window, QStackedWidget *stack)
     }
 }
 
+static void checkPartitionEditors(PartMan &parts)
+{
+    namespace Editor = ui::ItemEditor;
+    // The test PATH contains only this temporary directory. No real disks are scanned.
+    writeFixture("lsblk", R"(#!/bin/sh
+case "$*" in
+    *PARTFLAGS*) echo '{"blockdevices":[{"type":"disk","name":"fixture","path":"/dev/fixture","size":68719476736,"phy-sec":512,"pttype":"gpt"}]}' ;;
+    *) echo '{"blockdevices":[]}' ;;
+esac
+)");
+    if (!QFile::setPermissions("lsblk", QFileDevice::ReadOwner | QFileDevice::ExeOwner)) qFatal("lsblk fixture permissions");
+    parts.scan();
+    if (!QFile::remove("lsblk")) qFatal("Could not remove disk fixture");
+    auto *drive = parts.findByPath("/dev/fixture");
+    if (!drive) qFatal("Synthetic drive missing");
+    auto *part = drive->addPart(16 * GB, "/", false);
+    part->curFormat = "ext4";
+    const auto cell = [&](int column) { return parts.index(part).siblingAtColumn(column); };
+    const auto kind = [&](int column) { return cell(column).data(Editor::KindRole).value<Editor::Kind>(); };
+    if (kind(PartMan::COL_SIZE) != Editor::Kind::Number || kind(PartMan::COL_LABEL) != Editor::Kind::Text
+        || kind(PartMan::COL_USEFOR) != Editor::Kind::Choice || kind(PartMan::COL_DEVICE) != Editor::Kind::None
+        || kind(PartMan::COL_ENCRYPT) != Editor::Kind::None || !(cell(PartMan::COL_ENCRYPT).flags() & Qt::ItemIsUserCheckable))
+        qFatal("Unexpected partition editor kinds or flags");
+
+    QWidget parent;
+    auto *view = parts.createPartitionEditor(&parent)->findChild<QTreeView *>();
+    auto *delegate = view->itemDelegate();
+    auto editor = [&](const QModelIndex &index) {
+        QWidget *widget = delegate->createEditor(&parent, {}, index);
+        if (!widget) qFatal("No editor for partition column %d", index.column());
+        delegate->setEditorData(widget, index);
+        return widget;
+    };
+    const auto size = cell(PartMan::COL_SIZE);
+    auto *spin = qobject_cast<QSpinBox *>(editor(size));
+    const auto range = size.data(Editor::NumberRangeRole).value<Editor::NumberRange>();
+    if (!spin || !range.sizeInMiB || spin->minimum() != 0 || range.maximum != part->driveFreeSpace() / MB
+        || spin->maximum() != range.maximum || spin->specialValueText() != "MAX" || spin->suffix() != "MB"
+        || spin->value() != part->size / MB || spin->value() != size.data(Qt::EditRole).toLongLong())
+        qFatal("Size editor range, units or initial value changed");
+    spin->setValue(0);
+    delegate->setModelData(spin, &parts, size);
+    if (part->size != part->driveFreeSpace()) qFatal("MAX did not use all available space");
+
+    const auto use = cell(PartMan::COL_USEFOR);
+    const auto choices = use.data(Editor::ChoicesRole).value<QList<Editor::Choice>>();
+    auto *combo = qobject_cast<QComboBox *>(editor(use));
+    if (choices.isEmpty() || !choices.first().value.isEmpty()
+        || !std::any_of(choices.begin(), choices.end(), [](const auto &c) { return c.value == "ESP"; })
+        || !combo || !combo->isEditable() || !combo->itemText(0).isEmpty() || combo->findText("ESP") >= 0
+        || combo->currentText() != "/" || !use.data(Editor::FreeTextRole).toBool())
+        qFatal("Full Use For choices and suggested mount points must stay distinct");
+
+    const auto format = cell(PartMan::COL_FORMAT);
+    auto *formats = qobject_cast<QComboBox *>(editor(format));
+    if (!formats || formats->isEditable() || formats->itemData(0) != "PRESERVE"
+        || formats->itemText(0) != "Preserve /home (ext4)" || formats->currentData() != part->format
+        || formats->model()->flags(formats->model()->index(1, 0)).testFlag(Qt::ItemIsSelectable))
+        qFatal("Format labels, selection or preserve separator changed");
+
+    // A partial config can set UseFor without a valid Format. Preserve is displayed
+    // first, but the default for root is still the first allowed format (ext4).
+    part->format.clear();
+    delegate->setEditorData(formats, format);
+    if (formats->currentData() != "ext4") qFatal("Missing root format selected the wrong default");
+
+    combo->setCurrentText("/custom/mount");
+    delegate->setModelData(combo, &parts, use);
+    if (part->usefor != "/custom/mount") qFatal("Custom mount point did not commit");
+    auto *pass = qobject_cast<QSpinBox *>(editor(cell(PartMan::COL_PASS)));
+    if (!pass || pass->minimum() != 0 || pass->maximum() != 99 || !pass->specialValueText().isEmpty())
+        qFatal("Pass editor range changed");
+    part->mapCount = 1;
+    if (kind(PartMan::COL_USEFOR) != Editor::Kind::None || kind(PartMan::COL_SIZE) != Editor::Kind::None)
+        qFatal("A locked partition offered an editor");
+}
+
 // Exercise module configuration without constructing the installer dialog.
 static void checkBootHost(MIni &defaults, const QCommandLineParser &parser)
 {
@@ -121,6 +200,7 @@ static void checkBootHost(MIni &defaults, const QCommandLineParser &parser)
     Core core(proc);
     Crypto crypto(proc);
     PartMan parts(proc, core, host, crypto, defaults, parser);
+    checkPartitionEditors(parts);
     BootMan boot(proc, core, parts, host, defaults, parser);
     ui::QtForm view(boot.bootPage(), &page);
     writeFixture("bad-boot.conf", "[GRUB]\nTargetType=unknown\n");

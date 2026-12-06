@@ -44,11 +44,13 @@
 #include <QMenu>
 #include <QSpinBox>
 #include <QComboBox>
+#include "ui/itemeditor.h"
 #include "ui/qmessagebox.h"
 #include "ui/context.h"
 #include <QLineEdit>
 #include <QFormLayout>
 #include <QDialogButtonBox>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QList>
 
@@ -1948,13 +1950,58 @@ struct PartMan::VolumeSpec PartMan::volSpecTotal(const QString &path, bool exclu
 
 QVariant PartMan::data(const QModelIndex &index, int role) const noexcept
 {
+    if (!index.isValid()) return {};
+    namespace Editor = ui::ItemEditor;
     Device *device = static_cast<Device*>(index.internalPointer());
     const bool isDriveOrVD = (device->type == Device::DRIVE || device->type == Device::VIRTUAL_DEVICES);
+    switch (role) {
+    case Editor::KindRole: {
+        using Kind = Editor::Kind;
+        if (!(flags(index) & Qt::ItemIsEditable)) return QVariant::fromValue(Kind::None);
+        switch (index.column()) {
+        case COL_SIZE:
+        case COL_PASS: return QVariant::fromValue(Kind::Number);
+        case COL_USEFOR:
+        case COL_FORMAT: return QVariant::fromValue(Kind::Choice);
+        case COL_LABEL:
+        case COL_OPTIONS: return QVariant::fromValue(Kind::Text);
+        default: return QVariant::fromValue(Kind::None);
+        }
+    }
+    case Editor::DefaultChoiceRole:
+        if (index.column() == COL_FORMAT) return device->allowedFormats().value(0);
+        return {};
+    case Editor::FreeTextRole:
+        return index.column() == COL_USEFOR;
+    case Editor::ChoicesRole:
+    case Editor::SuggestionsRole: {
+        QList<Editor::Choice> choices;
+        if (index.column() == COL_USEFOR) {
+            choices.append(Editor::Choice{});
+            const auto uses = device->allowedUsesFor(role == Editor::ChoicesRole);
+            for (const QString &use : uses) choices.append({use, use});
+        } else if (index.column() == COL_FORMAT && role == Editor::ChoicesRole) {
+            const auto formats = device->allowedFormats();
+            for (const QString &format : formats) {
+                Editor::Choice choice{format, device->shownFormat(format), format == "PRESERVE"_L1};
+                if (choice.separatorAfter) choices.prepend(choice);
+                else choices.append(choice);
+            }
+        }
+        return QVariant::fromValue(choices);
+    }
+    case Editor::NumberRangeRole:
+        if (index.column() == COL_SIZE)
+            return QVariant::fromValue(Editor::NumberRange{0, qMax(0LL, device->driveFreeSpace() / MB), true});
+        if (index.column() == COL_PASS)
+            return QVariant::fromValue(Editor::NumberRange{0, 99, false}); // QSpinBox default range.
+        return {};
+    }
     if (role == Qt::EditRole) {
         switch (index.column())
         {
         case COL_DEVICE: return device->name; break;
-        case COL_SIZE: return device->size; break;
+        case COL_SIZE: return device->size / MB;
         case COL_USEFOR: return device->usefor; break;
         case COL_LABEL: return device->label; break;
         case COL_FORMAT: return device->format; break;
@@ -2074,6 +2121,7 @@ bool PartMan::setData(const QModelIndex &index, const QVariant &value, int role)
 }
 Qt::ItemFlags PartMan::flags(const QModelIndex &index) const noexcept
 {
+    if (!index.isValid()) return Qt::NoItemFlags;
     Device *device = static_cast<Device *>(index.internalPointer());
     if (device->type == Device::VIRTUAL_DEVICES) return Qt::ItemIsEnabled;
     Qt::ItemFlags flagsOut({Qt::ItemIsSelectable, Qt::ItemIsEnabled});
@@ -2815,133 +2863,101 @@ void PartMan::ItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
 }
 QSize PartMan::ItemDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
-    PartMan::Device *device = static_cast<PartMan::Device*>(index.internalPointer());
+    namespace Editor = ui::ItemEditor;
     int width = QStyledItemDelegate::sizeHint(option, index).width();
-    // In the case of Format and Use For, the cell should accommodate all options in the list.
+    // In the case of Format and Use For, the cell should accommodate all suggested labels.
     const int residue = 10 + width - option.fontMetrics.boundingRect(index.data(Qt::DisplayRole).toString()).width();
-    switch(index.column()) {
-    case PartMan::COL_FORMAT:
-        for (const QStringList &fmts = device->allowedFormats(); const QString &fmt : fmts) {
-            const int fw = option.fontMetrics.boundingRect(device->shownFormat(fmt)).width() + residue;
-            if (fw > width) width = fw;
+    if (index.column() == COL_FORMAT || index.column() == COL_USEFOR) {
+        const auto role = index.column() == COL_USEFOR ? Editor::SuggestionsRole : Editor::ChoicesRole;
+        const auto choices = index.data(role).value<QList<Editor::Choice>>();
+        for (const auto &choice : choices) {
+            if (!choice.label.isEmpty()) width = qMax(width, option.fontMetrics.boundingRect(choice.label).width() + residue);
         }
-        break;
-    case PartMan::COL_USEFOR:
-        for (const QStringList &uses = device->allowedUsesFor(false); const QString &use : uses) {
-            const int uw = option.fontMetrics.boundingRect(use).width() + residue;
-            if (uw > width) width = uw;
-        }
-        break;
     }
     return QSize(width + 4, option.fontMetrics.height() + 4);
 }
 
 QWidget *PartMan::ItemDelegate::createEditor(QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &index) const
 {
+    namespace Editor = ui::ItemEditor;
     QWidget *widget = nullptr;
-    switch (index.column())
-    {
-    case PartMan::COL_SIZE:
-        {
-            QSpinBox *spin = new QSpinBox(parent);
+    switch (index.data(Editor::KindRole).value<Editor::Kind>()) {
+    case Editor::Kind::None:
+        return nullptr;
+    case Editor::Kind::Number: {
+        auto *spin = new QSpinBox(parent);
+        if (index.data(Editor::NumberRangeRole).value<Editor::NumberRange>().sizeInMiB) {
             spin->setSuffix(u"MB"_s);
             spin->setStepType(QSpinBox::AdaptiveDecimalStepType);
             spin->setAccelerated(true);
             spin->setSpecialValueText(u"MAX"_s);
-            widget = spin;
         }
+        widget = spin;
         break;
-    case PartMan::COL_USEFOR:
-        {
-            QComboBox *combo = new QComboBox(parent);
+    }
+    case Editor::Kind::Choice: {
+        auto *combo = new QComboBox(parent);
+        if (index.data(Editor::FreeTextRole).toBool()) {
             combo->setEditable(true);
             combo->setInsertPolicy(QComboBox::NoInsert);
             combo->lineEdit()->setPlaceholderText(u"----"_s);
-            widget = combo;
         }
+        widget = combo;
         break;
-    case PartMan::COL_FORMAT: widget = new QComboBox(parent); break;
-    case PartMan::COL_PASS: widget = new QSpinBox(parent); break;
-    case PartMan::COL_OPTIONS:
-        {
-            QLineEdit *edit = new QLineEdit(parent);
+    }
+    case Editor::Kind::Text: {
+        auto *edit = new QLineEdit(parent);
+        if (index.column() == COL_OPTIONS) {
             edit->setProperty("row", QVariant::fromValue<void *>(index.internalPointer()));
             edit->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(edit, &QLineEdit::customContextMenuRequested, this, &ItemDelegate::partOptionsMenu);
-            widget = edit;
         }
+        widget = edit;
         break;
-    default: widget = new QLineEdit(parent);
     }
-    assert(widget != nullptr);
+    }
     widget->setAutoFillBackground(true);
     widget->setFocusPolicy(Qt::StrongFocus);
     return widget;
 }
+
 void PartMan::ItemDelegate::setEditorData(QWidget *editor, const QModelIndex &index) const
 {
-    PartMan::Device *device = static_cast<PartMan::Device*>(index.internalPointer());
-    editor->blockSignals(true);
-    switch (index.column())
-    {
-    case PartMan::COL_SIZE:
-        {
-            QSpinBox *spin = qobject_cast<QSpinBox *>(editor);
-            spin->setRange(0, static_cast<int>(device->driveFreeSpace() / MB));
-            spin->setValue(device->size / MB);
+    namespace Editor = ui::ItemEditor;
+    const QSignalBlocker blocker(editor);
+    const QVariant value = index.data(Qt::EditRole);
+    if (auto *spin = qobject_cast<QSpinBox *>(editor)) {
+        const auto range = index.data(Editor::NumberRangeRole).value<Editor::NumberRange>();
+        spin->setRange(int(range.minimum), int(range.maximum));
+        spin->setValue(value.toInt());
+    } else if (auto *combo = qobject_cast<QComboBox *>(editor)) {
+        combo->clear();
+        const auto role = combo->isEditable() ? Editor::SuggestionsRole : Editor::ChoicesRole;
+        const auto choices = index.data(role).value<QList<Editor::Choice>>();
+        for (const auto &choice : choices) {
+            combo->addItem(choice.label, choice.value);
+            if (choice.separatorAfter) combo->insertSeparator(combo->count());
         }
-        break;
-    case PartMan::COL_USEFOR:
-        {
-            QComboBox *combo = qobject_cast<QComboBox *>(editor);
-            combo->clear();
-            combo->addItem(QString());
-            combo->addItems(device->allowedUsesFor(false));
-            combo->setCurrentText(device->usefor);
+        if (combo->isEditable()) {
+            combo->setCurrentText(value.toString());
+        } else {
+            int row = combo->findData(value);
+            if (row < 0) row = combo->findData(index.data(Editor::DefaultChoiceRole));
+            if (row >= 0) combo->setCurrentIndex(row);
         }
-        break;
-    case PartMan::COL_LABEL:
-        qobject_cast<QLineEdit *>(editor)->setText(device->label);
-        break;
-    case PartMan::COL_FORMAT:
-        {
-            QComboBox *combo = qobject_cast<QComboBox *>(editor);
-            combo->clear();
-            const QStringList &formats = device->allowedFormats();
-            assert(!formats.isEmpty());
-            for (const QString &fmt : formats) {
-                if (fmt != "PRESERVE") combo->addItem(device->shownFormat(fmt), fmt);
-                else {
-                    // Add an item at the start to allow preserving the existing format.
-                    combo->insertItem(0, device->shownFormat(u"PRESERVE"_s), "PRESERVE");
-                    combo->insertSeparator(1);
-                }
-            }
-            const int ixfmt = combo->findData(device->format);
-            if (ixfmt >= 0) combo->setCurrentIndex(ixfmt);
-        }
-        break;
-    case PartMan::COL_PASS:
-        qobject_cast<QSpinBox *>(editor)->setValue(device->pass);
-        break;
-    case PartMan::COL_OPTIONS:
-        qobject_cast<QLineEdit *>(editor)->setText(device->options);
-        break;
+    } else if (auto *text = qobject_cast<QLineEdit *>(editor)) {
+        text->setText(value.toString());
     }
-    editor->blockSignals(false);
 }
+
 void PartMan::ItemDelegate::setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const
 {
     QVariant value;
-    switch (index.column()) {
-    case COL_PASS:
-    case COL_SIZE: value = qobject_cast<QSpinBox *>(editor)->value(); break;
-    case COL_USEFOR: value = qobject_cast<QComboBox *>(editor)->currentText(); break;
-    case COL_FORMAT: value = qobject_cast<QComboBox *>(editor)->currentData(); break;
-    case COL_LABEL:
-    case COL_OPTIONS: value = qobject_cast<QLineEdit *>(editor)->text(); break;
-    default: return;
-    }
+    if (auto *spin = qobject_cast<QSpinBox *>(editor)) value = spin->value();
+    else if (auto *combo = qobject_cast<QComboBox *>(editor))
+        value = combo->isEditable() ? combo->currentText() : combo->currentData();
+    else if (auto *text = qobject_cast<QLineEdit *>(editor)) value = text->text();
+    else return;
     model->setData(index, value, Qt::EditRole);
 }
 

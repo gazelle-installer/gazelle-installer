@@ -43,6 +43,7 @@ add_library(installer-wizard OBJECT
     src/ui/tuishell.cpp src/ui/tuishell.h
     src/ui/context.cpp src/ui/context.h
     src/ui/qmessagebox.cpp src/ui/qmessagebox.h
+    src/ui/itemeditor.h
     src/ui/formpage.cpp src/ui/formpage.h
     src/ui/qtform.cpp src/ui/qtform.h
     src/ui/tuiform.cpp src/ui/tuiform.h
