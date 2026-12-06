@@ -1,3 +1,4 @@
+#include "qtui/displaytext.h"
 #include "qtui/tcheckbox.h"
 #include <ncurses.h>
 
@@ -35,7 +36,7 @@ void TCheckBox::render() noexcept
     
     QString checkMark = checked ? "[X]" : "[ ]";
     mvprintw(row, col, "%s %s", checkMark.toUtf8().constData(), 
-             labelText.toUtf8().constData());
+             displayLeft(labelText, COLS - col - 4).toUtf8().constData());
     
     if (focused) {
         attroff(COLOR_PAIR(2));
@@ -46,7 +47,7 @@ bool TCheckBox::handleMouse(int mouseY, int mouseX) noexcept
 {
     if (!enabled || !visible) return false;
     
-    int textLen = 4 + labelText.length();
+    int textLen = 4 + displayWidth(labelText);
     if (mouseY == row && mouseX >= col && mouseX < col + textLen) {
         toggle();
         return true;

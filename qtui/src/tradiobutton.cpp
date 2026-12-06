@@ -1,3 +1,4 @@
+#include "qtui/displaytext.h"
 #include "qtui/tradiobutton.h"
 #include <ncurses.h>
 
@@ -120,7 +121,7 @@ void TRadioButton::render() noexcept
     // Use ASCII-safe characters to avoid encoding issues
     const char* checkMark = checked ? "(*)" : "( )";
     mvprintw(row, col, "%s %s", checkMark,
-             labelText.toUtf8().constData());
+             displayLeft(labelText, COLS - col - 4).toUtf8().constData());
 
     if (focused) {
         attroff(COLOR_PAIR(2));
@@ -131,7 +132,7 @@ bool TRadioButton::handleMouse(int mouseY, int mouseX) noexcept
 {
     if (!enabled || !visible) return false;
     
-    int textLen = 4 + labelText.length();
+    int textLen = 4 + displayWidth(labelText);
     if (mouseY == row && mouseX >= col && mouseX < col + textLen) {
         toggle();
         return true;

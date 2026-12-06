@@ -1,17 +1,39 @@
 #include "tuishell.h"
 #include <QScopedValueRollback>
 #include <clocale>
+#include <csignal>
+#include <sys/eventfd.h>
 #include <poll.h>
 #include <unistd.h>
 #include "context.h"
 #include "minstall.h"
 #include "ui_meinstall.h"
 #include "qmessagebox.h"
+#include "qtui/displaytext.h"
 #include "tuiform.h"
 #include <ncurses.h>
 
 using namespace Qt::Literals::StringLiterals;
 using Wizard::Step;
+
+namespace {
+// SIGWINCH wakes a blocking wgetch, but does not make stdin readable. Preserve
+// ncurses' handler (also used by modal dialogs) and wake the Qt dispatcher.
+volatile sig_atomic_t resizeFd = -1;
+struct sigaction cursesResizeHandler;
+
+void terminalResized(int signal, siginfo_t *info, void *context)
+{
+    const int savedErrno = errno;
+    if (cursesResizeHandler.sa_handler != SIG_DFL && cursesResizeHandler.sa_handler != SIG_IGN) {
+        if (cursesResizeHandler.sa_flags & SA_SIGINFO) cursesResizeHandler.sa_sigaction(signal, info, context);
+        else cursesResizeHandler.sa_handler(signal);
+    }
+    const uint64_t one = 1;
+    if (resizeFd >= 0) (void)write(resizeFd, &one, sizeof(one));
+    errno = savedErrno;
+}
+}
 
 TuiShell::TuiShell(MInstall &window, MProcess &proc) : WizardShell(window, proc)
 {
@@ -114,34 +136,30 @@ bool TuiShell::confirmRebootCountdown()
 {
     ui::Context::TerminalModal dialog;
     constexpr int countdownSeconds = 5;
-    int maxY = 0, maxX = 0;
-    getmaxyx(stdscr, maxY, maxX);
     bool cancelled = false;
     timeout(100); // 100 ms polling
 
     for (int remaining = countdownSeconds; remaining > 0 && !cancelled; --remaining) {
         for (int tick = 0; tick < 10 && !cancelled; ++tick) {
-            clear();
-            const QString header = MInstall::tr("Installation successful");
-            const QString title = MInstall::tr("Restarting");
-            const QString msg = MInstall::tr("The system will restart in %n second(s)...", "", remaining);
-            const QString btn = MInstall::tr("[ Cancel Restart ]");
-            const QString hint = MInstall::tr("Press C or Esc to cancel");
-
-            attron(A_BOLD);
-            mvprintw(maxY / 2 - 5, qMax(0, int(maxX -header.length()) / 2),
-                "%s", header.toUtf8().constData());
-            attroff(A_BOLD);
-            mvprintw(maxY / 2 - 3, qMax(0, int(maxX -title.length()) / 2),
-                "%s", title.toUtf8().constData());
-            mvprintw(maxY / 2 - 1, qMax(0, int(maxX -msg.length()) / 2),
-                "%s", msg.toUtf8().constData());
-            attron(A_REVERSE);
-            mvprintw(maxY / 2 + 1, qMax(0, int(maxX -btn.length()) / 2),
-                "%s", btn.toUtf8().constData());
-            attroff(A_REVERSE);
-            mvprintw(maxY / 2 + 3, qMax(0, int(maxX -hint.length()) / 2),
-                "%s", hint.toUtf8().constData());
+            const int middle = LINES / 2;
+            if (qtui::terminalTooSmall()) {
+                qtui::drawSizeHint();
+            } else {
+                clear();
+                const auto center = [](int row, const QString &text) {
+                    const QString line = qtui::displayLeft(text, COLS - 2);
+                    mvaddstr(row, (COLS - qtui::displayWidth(line)) / 2, line.toUtf8().constData());
+                };
+                attron(A_BOLD);
+                center(middle - 5, MInstall::tr("Installation successful"));
+                attroff(A_BOLD);
+                center(middle - 3, MInstall::tr("Restarting"));
+                center(middle - 1, MInstall::tr("The system will restart in %n second(s)...", "", remaining));
+                attron(A_REVERSE);
+                center(middle + 1, MInstall::tr("[ Cancel Restart ]"));
+                attroff(A_REVERSE);
+                center(middle + 3, MInstall::tr("Press C or Esc to cancel"));
+            }
             refresh();
 
             int ch = getch();
@@ -151,7 +169,7 @@ bool TuiShell::confirmRebootCountdown()
                 MEVENT event;
                 if (getmouse(&event) == OK
                     && (event.bstate & (BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))
-                    && event.y == maxY / 2 + 1) {
+                    && !qtui::terminalTooSmall() && event.y == middle + 1) {
                     cancelled = true;
                 }
             }
@@ -186,6 +204,30 @@ int TuiShell::run()
     init_pair(2, COLOR_BLACK, COLOR_WHITE);
     init_pair(3, COLOR_YELLOW, COLOR_BLUE);
 
+    const int wakeup = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (wakeup < 0) { endwin(); return EXIT_FAILURE; }
+    if (sigaction(SIGWINCH, nullptr, &cursesResizeHandler) < 0) {
+        close(wakeup);
+        endwin();
+        return EXIT_FAILURE;
+    }
+    struct sigaction action = cursesResizeHandler;
+    action.sa_sigaction = terminalResized;
+    action.sa_flags |= SA_SIGINFO;
+    resizeFd = wakeup;
+    if (sigaction(SIGWINCH, &action, nullptr) < 0) {
+        resizeFd = -1;
+        close(wakeup);
+        endwin();
+        return EXIT_FAILURE;
+    }
+    QSocketNotifier resize(wakeup, QSocketNotifier::Read);
+    connect(&resize, &QSocketNotifier::activated, this, [this, wakeup] {
+        uint64_t count;
+        if (read(wakeup, &count, sizeof(count)) > 0 && !modal && !exitRequested)
+            readTimer.start(0); // wgetch delivers KEY_RESIZE even without keyboard input.
+    });
+
     QSocketNotifier notifier(STDIN_FILENO, QSocketNotifier::Read);
     input = &notifier;
     connect(input, &QSocketNotifier::activated, this, [this] {
@@ -195,6 +237,10 @@ int TuiShell::run()
     });
     requestRepaint();
     const int result = qApp->exec();
+    resize.setEnabled(false);
+    sigaction(SIGWINCH, &cursesResizeHandler, nullptr);
+    resizeFd = -1;
+    close(wakeup);
     notifier.setEnabled(false);
     input = nullptr;
     readTimer.stop();
@@ -222,6 +268,8 @@ void TuiShell::readInput()
     if (key == KEY_RESIZE) {
         clearok(stdscr, TRUE);
         requestRepaint();
+    } else if (qtui::terminalTooSmall()) {
+        if (key == KEY_MOUSE) { MEVENT event; getmouse(&event); }
     } else if (inAction) {
         // During installation the only interactive control is the restart checkbox.
         // Consume mouse events even on other pages to keep the ncurses queue in sync.
@@ -308,7 +356,7 @@ void TuiShell::renderProgressBar()
     QString bar = "["_L1 + QString(filled, '#') + spin + QString(barWidth - filled, ' ') + "]"_L1;
 
     const QString line = QString("%1 %2").arg(bar, status);
-    mvaddstr(3, 2, line.left(qMax(0, COLS - 3)).toUtf8().constData());
+    mvaddstr(3, 2, qtui::displayLeft(line, COLS - 3).toUtf8().constData());
 }
 
 void TuiShell::renderCurrentPage()
@@ -316,20 +364,25 @@ void TuiShell::renderCurrentPage()
     const int step = wizard.getCurrentPage();
     auto *form = forms.value(step);
     if (!form) return;
+    if (qtui::terminalTooSmall()) { qtui::drawSizeHint(); return; }
     erase();
-    const auto name = qApp->applicationDisplayName().toUtf8();
+    const QString name = qApp->applicationDisplayName();
+    const auto append = [](QStringView text) {
+        addstr(qtui::displayLeft(text, COLS - getcurx(stdscr) - 1).toUtf8().constData());
+    };
+    move(0, 0);
     if (wizard.canGoBack()) {
-        mvprintw(0, 0, "%s (TUI Mode) - Press Ctrl-C to quit (Ctrl-P = Back, Ctrl-N = Next)", name.constData());
+        append(name + u" (TUI Mode) - Press Ctrl-C to quit (Ctrl-P = Back, Ctrl-N = Next)"_s);
     } else {
         attron(COLOR_PAIR(2));
-        mvprintw(0, 0, "%s (TUI Mode) - Press Ctrl-C to quit", name.constData());
+        append(name + u" (TUI Mode) - Press Ctrl-C to quit"_s);
         attroff(COLOR_PAIR(2));
         attron(A_DIM);
-        printw(" (Back unavailable)");
+        append(u" (Back unavailable)");
         attroff(A_DIM);
     }
     mvaddstr(1, 0, "========================================================");
-    mvaddstr(2, 2, form->pageTitle().toUtf8().constData());
+    mvaddstr(2, 2, qtui::displayLeft(form->pageTitle(), COLS - 3).toUtf8().constData());
     if (step == Step::TIPS) renderProgressBar();
 
     if (step == Step::TIPS) {
@@ -343,7 +396,7 @@ void TuiShell::renderCurrentPage()
         if (!wizard.canGoNext()) attron(A_DIM);
         addstr("[ Next (Ctrl-N) ]");
         attroff(A_DIM);
-        addstr(" | SPACE: Toggle | Ctrl-C: Quit");
+        append(u" | SPACE: Toggle | Ctrl-C: Quit");
     }
 
     const auto footer = form->footer();
@@ -354,7 +407,7 @@ void TuiShell::renderCurrentPage()
             move(row, 2);
             for (const auto &hint : line) {
                 if (!hint.enabled) attron(A_DIM);
-                addnstr(hint.text.toUtf8().constData(), qMax(0, COLS - getcurx(stdscr) - 1));
+                append(hint.text);
                 if (!hint.enabled) attroff(A_DIM);
             }
         }

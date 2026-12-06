@@ -35,7 +35,7 @@ public:
     void render() noexcept override;
     
     void setPosition(int row, int col) noexcept { this->row = row; this->col = col; }
-    void setWidth(int width) noexcept { this->displayWidth = width; }
+    void setWidth(int width) noexcept;
     void setFocus(bool focused) noexcept { this->focused = focused; }
     bool hasFocus() const noexcept { return focused; }
     

@@ -1,6 +1,8 @@
 #include <QAbstractItemModel>
 #include <QCoreApplication>
 #include <QTextDocument>
+#include <climits>
+#include "qtui/displaytext.h"
 #include "qtui/tcheckbox.h"
 #include "qtui/tlineedit.h"
 #include "qtui/tradiobutton.h"
@@ -132,14 +134,14 @@ void TuiForm::render(int lastRow)
         };
         appendChildren(appendChildren, {}, 0);
         documentText = actions.join('\n');
-    } else if (introduction) mvaddstr(3, 2, introduction().left(qMax(0, COLS - 3)).toUtf8().constData());
+    } else if (introduction) mvaddstr(3, 2, qtui::displayLeft(introduction(), qMax(0, COLS - 3)).toUtf8().constData());
     int labelWidth = 0;
     for (const Row &row : rows) {
-        if (row.edit || row.combo) labelWidth = qMax(labelWidth, int(row.field->label.size()));
+        if (row.edit || row.combo) labelWidth = qMax(labelWidth, qtui::displayWidth(row.field->label));
     }
     const int column = qMin(4 + labelWidth, qMax(4, COLS / 2));
     constexpr int firstRow = 4;
-    if (rows.isEmpty()) mvaddstr(firstRow, 2, emptyMessage.toUtf8().constData());
+    if (rows.isEmpty()) mvaddstr(firstRow, 2, qtui::displayLeft(emptyMessage, COLS - 3).toUtf8().constData());
     if (focused >= 0) {
         const int focusLine = rows[focused].line;
         const int visibleLines = qMax(1, lastRow - firstRow + 1);
@@ -153,22 +155,22 @@ void TuiForm::render(int lastRow)
         if (row.startsGroup && y - 1 >= firstRow && y - 1 <= lastRow) {
             attron(A_BOLD);
             const QString &heading = row.radio ? row.field->label : row.field->group;
-            mvaddstr(y - 1, 2, heading.left(qMax(0, COLS - 3)).toUtf8().constData());
+            mvaddstr(y - 1, 2, qtui::displayLeft(heading, qMax(0, COLS - 3)).toUtf8().constData());
             attroff(A_BOLD);
         }
         row.visible = y >= firstRow && y <= lastRow;
         if (!row.visible) continue;
         if (!row.enabled()) attron(A_DIM);
         if (row.edit) {
-            mvaddstr(y, 2, row.field->label.left(column - 3).toUtf8().constData());
+            mvaddstr(y, 2, qtui::displayLeft(row.field->label, column - 3).toUtf8().constData());
             row.edit->setPosition(y, column);
             row.edit->setWidth(qBound(1, COLS - column - 3, 30));
             row.edit->setFocus(i == focused);
             row.edit->render();
             if (row.field->kind == FormField::Kind::Number && !row.field->suffix.isEmpty() && column + 32 < COLS)
-                mvaddstr(y, column + 32, row.field->suffix.toUtf8().constData());
+                mvaddstr(y, column + 32, qtui::displayLeft(row.field->suffix, COLS - column - 33).toUtf8().constData());
         } else if (row.combo) {
-            mvaddstr(y, 2, row.field->label.left(column - 3).toUtf8().constData());
+            mvaddstr(y, 2, qtui::displayLeft(row.field->label, column - 3).toUtf8().constData());
             row.combo->setPosition(y, column);
             row.combo->setWidth(qBound(6, COLS - column - 3, 32));
             row.combo->setEnabled(row.enabled());
@@ -182,7 +184,7 @@ void TuiForm::render(int lastRow)
         } else if (row.radio) {
             const FormChoice &choice = row.field->choices.at(row.choice);
             row.radio->setEnabled(row.enabled());
-            row.radio->setText(choice.label.left(qMax(0, COLS - 7)));
+            row.radio->setText(qtui::displayLeft(choice.label, qMax(0, COLS - 7)));
             row.radio->setChecked(row.field->value().toString() == choice.value);
             row.radio->setFocus(i == focused);
             row.radio->setPosition(y, 2);
@@ -192,7 +194,7 @@ void TuiForm::render(int lastRow)
             QString label = row.field->label;
             if (!row.field->description.isEmpty()) label += QStringLiteral(" - ") + row.field->description;
             row.check->setEnabled(row.enabled());
-            row.check->setText(label.left(qMax(0, COLS - x - 5)));
+            row.check->setText(qtui::displayLeft(label, qMax(0, COLS - x - 5)));
             row.check->setPosition(y, x);
             row.check->setFocus(i == focused);
             row.check->render();
@@ -200,7 +202,7 @@ void TuiForm::render(int lastRow)
         if (!row.enabled()) attroff(A_DIM);
     }
     if (!documentText.isEmpty()) renderDocument(rows.isEmpty() ? firstRow : firstRow + rows.last().line + 2 - scroll, lastRow);
-    if (popupOpen()) rows[focused].combo->renderPopup();
+    if (popupOpen()) rows[focused].combo->renderPopup(firstRow, lastRow);
     if (editingText()) rows[focused].edit->showCursor();
     else curs_set(0);
 }
@@ -225,9 +227,11 @@ void TuiForm::renderDocument(int top, int bottom)
     const int width = COLS - 4;
     QStringList lines;
     for (QString line : documentText.split('\n')) {
-        while (line.size() > width) {
-            int end = line.lastIndexOf(' ', width);
-            if (end <= 0) end = width;
+        line = qtui::displayLeft(line, INT_MAX);
+        while (qtui::displayWidth(line) > width) {
+            const auto fit = qtui::displayLeft(line, width).size();
+            auto end = line.lastIndexOf(' ', fit);
+            if (end <= 0) end = fit;
             lines.append(line.left(end));
             line = line.mid(end);
             if (line.startsWith(' ')) line.remove(0, 1);

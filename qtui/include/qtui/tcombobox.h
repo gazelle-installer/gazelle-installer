@@ -33,7 +33,7 @@ public:
     QVariant itemData(int index) const noexcept;
 
     void render() noexcept override;
-    void renderPopup() noexcept;  // Render popup separately (call after all widgets)
+    void renderPopup(int firstRow, int lastRow) noexcept;  // Render popup separately (call after all widgets)
 
     void setPosition(int row, int col) noexcept { this->row = row; this->col = col; }
     void setWidth(int width) noexcept { this->displayWidth = width; }
@@ -60,6 +60,7 @@ private:
 
     QList<Item> items;
     int currentIdx = -1;
+    int popupRow = 0, popupCount = 0, firstItem = 0;
     int highlightIdx = 0;
     int row = 0;
     int col = 0;

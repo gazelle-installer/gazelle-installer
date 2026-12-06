@@ -1,6 +1,7 @@
 #pragma once
 
 #include "widget.h"
+#include <QRect>
 #include <QString>
 
 namespace qtui {
@@ -89,6 +90,7 @@ private:
     StandardButton escapeBtn = NoButton;
     StandardButton result = NoButton;
 
+    QList<QRect> buttonRects;
     int selectedButton = 0;
     bool needsRedraw = true;
 

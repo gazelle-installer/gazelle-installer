@@ -1,11 +1,68 @@
 #include <QCoreApplication>
 #include <QStandardItemModel>
+#include <clocale>
+#include "qtui/displaytext.h"
+#include "qtui/tcombobox.h"
 #include <ncurses.h>
 
 #include "ui/tuitreetable.h"
 
+static void checkTerminalText()
+{
+    if (!std::setlocale(LC_CTYPE, "C.UTF-8")) qFatal("UTF-8 locale unavailable");
+    using qtui::displayWidth;
+    using qtui::displayLeft;
+    if (displayWidth(u"abc") != 3 || displayWidth(u"日本") != 4 || displayWidth(u"e\u0301") != 1
+        || displayWidth(u"├─▲▼") != 4 || displayWidth(u"a\tb") != 2 || displayWidth(u"𠀀") != 2)
+        qFatal("Incorrect terminal column width");
+    if (displayLeft(u"日本", 3) != u"日" || displayLeft(u"e\u0301界", 1) != u"e\u0301"
+        || displayLeft(u"a\tb", 2) != u"ab" || displayLeft(u"𠀀", 1) != u"" || displayLeft(u"𠀀", 2) != u"𠀀")
+        qFatal("Column truncation broke a character");
+
+    qtui::TLineEdit edit(QStringLiteral("a界e\u0301𠀀"));
+    edit.setPosition(1, 2);
+    edit.setWidth(8);
+    edit.setFocus(true);
+    edit.show();
+    edit.render();
+    if (getcurx(stdscr) != 9) qFatal("Cursor measured code units instead of columns");
+    wchar_t cells[16]{};
+    if (mvinnwstr(1, 3, cells, 12) == ERR || !QString::fromWCharArray(cells).startsWith(edit.text()))
+        qFatal("Terminal editor lost wide or combining characters while drawing");
+    edit.setWidth(4);
+    edit.render();
+    if (getcurx(stdscr) != 6) qFatal("Resized editor did not scroll by columns");
+    edit.setWidth(8);
+    edit.render();
+    if (getcurx(stdscr) != 9) qFatal("Growing the editor left text scrolled out of view");
+    edit.setWidth(4);
+    edit.render();
+    edit.handleKey(KEY_LEFT);
+    edit.render();
+    if (getcurx(stdscr) != 4) qFatal("Left arrow split a supplementary character");
+    edit.handleKey(KEY_BACKSPACE);
+    if (edit.text() != u"a界𠀀") qFatal("Backspace split a combining sequence");
+    edit.handleKey(KEY_HOME);
+    edit.handleMouse(1, 5); // Second display cell of 界.
+    edit.handleKey(KEY_DC);
+    if (edit.text() != u"a𠀀") qFatal("Click on a wide character picked the wrong position");
+
+    qtui::TComboBox combo;
+    for (int i = 0; i < 14; ++i) combo.addItem(QString::number(i));
+    combo.setCurrentIndex(10);
+    combo.setPosition(6, 3);
+    combo.show();
+    combo.showPopup();
+    combo.renderPopup(4, 20); // Below the editor.
+    combo.setPosition(14, 3);
+    combo.renderPopup(4, 15); // Now above the editor, showing options 6..13.
+    if (!combo.handleMouse(5, 5) || combo.currentIndex() != 6)
+        qFatal("Resized popup mouse geometry did not match the displayed options");
+}
+
 void checkTuiTreeTable()
 {
+    checkTerminalText();
     namespace Editor = ui::ItemEditor;
     QStandardItemModel model(10, 4);
     model.setHorizontalHeaderLabels({"Name", "Size", "Choice", "Flag"});

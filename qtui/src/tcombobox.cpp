@@ -1,3 +1,4 @@
+#include "qtui/displaytext.h"
 #include "qtui/tcombobox.h"
 #include <ncurses.h>
 
@@ -127,11 +128,7 @@ void TComboBox::render() noexcept
         attron(A_DIM);
     }
 
-    QString displayText = currentText();
-    int maxTextWidth = displayWidth - 5;  // Account for "[ " and " v]"
-    if (displayText.length() > maxTextWidth) {
-        displayText = displayText.left(maxTextWidth - 3) + "...";
-    }
+    const QString displayText = displayElided(currentText(), displayWidth - 5);
 
     if (focused) {
         attron(COLOR_PAIR(2));
@@ -168,20 +165,19 @@ void TComboBox::render() noexcept
     }
 }
 
-void TComboBox::renderPopup() noexcept
+void TComboBox::renderPopup(int firstRow, int lastRow) noexcept
 {
     if (!visible || !popupVisible || items.isEmpty()) return;
 
-    int popupRow = row + 1;
-    int popupWidth = displayWidth;
-
-    // Calculate scroll offset for lists with more than 8 items
-    int maxItems = qMin(8, items.size());
-    int scrollOffset = 0;
-    if (items.size() > 8) {
-        // Keep highlighted item visible, center it when possible
-        scrollOffset = qMax(0, qMin(highlightIdx - 3, items.size() - 8));
-    }
+    const int popupWidth = displayWidth;
+    const int below = lastRow - row;
+    const int above = row - firstRow;
+    const int wanted = qMin(8, items.size());
+    const bool downward = below >= wanted + 2 || below >= above;
+    popupCount = qMin(wanted, qMax(0, (downward ? below : above) - 2));
+    if (popupCount == 0) return;
+    popupRow = downward ? row + 1 : row - popupCount - 2;
+    firstItem = qBound(0, highlightIdx - (popupCount - 1) / 2, int(items.size()) - popupCount);
 
     // Draw top border
     mvaddch(popupRow, col, ACS_ULCORNER);
@@ -191,17 +187,12 @@ void TComboBox::renderPopup() noexcept
     mvaddch(popupRow, col + popupWidth - 1, ACS_URCORNER);
 
     // Draw items
-    for (int i = 0; i < maxItems; ++i) {
-        int itemIdx = i + scrollOffset;
+    for (int i = 0; i < popupCount; ++i) {
+        int itemIdx = i + firstItem;
         int itemRow = popupRow + 1 + i;
         mvaddch(itemRow, col, ACS_VLINE);
 
-        QString itemText = items[itemIdx].text;
-        // Truncate based on display width, not byte length
-        int maxTextWidth = popupWidth - 4;
-        if (itemText.length() > maxTextWidth) {
-            itemText = itemText.left(maxTextWidth - 3) + "...";
-        }
+        const QString itemText = displayElided(items[itemIdx].text, popupWidth - 4);
 
         if (itemIdx == highlightIdx) {
             attron(COLOR_PAIR(2) | A_BOLD);
@@ -229,19 +220,19 @@ void TComboBox::renderPopup() noexcept
     }
 
     // Draw bottom border with scroll indicator if needed
-    mvaddch(popupRow + maxItems + 1, col, ACS_LLCORNER);
+    mvaddch(popupRow + popupCount + 1, col, ACS_LLCORNER);
     for (int i = 1; i < popupWidth - 1; ++i) {
-        mvaddch(popupRow + maxItems + 1, col + i, ACS_HLINE);
+        mvaddch(popupRow + popupCount + 1, col + i, ACS_HLINE);
     }
-    mvaddch(popupRow + maxItems + 1, col + popupWidth - 1, ACS_LRCORNER);
+    mvaddch(popupRow + popupCount + 1, col + popupWidth - 1, ACS_LRCORNER);
 
     // Show scroll indicators
-    if (items.size() > 8) {
-        if (scrollOffset > 0) {
+    if (items.size() > popupCount) {
+        if (firstItem > 0) {
             mvaddch(popupRow, col + popupWidth / 2, ACS_UARROW);
         }
-        if (scrollOffset + 8 < items.size()) {
-            mvaddch(popupRow + maxItems + 1, col + popupWidth / 2, ACS_DARROW);
+        if (firstItem + popupCount < items.size()) {
+            mvaddch(popupRow + popupCount + 1, col + popupWidth / 2, ACS_DARROW);
         }
     }
 }
@@ -259,20 +250,14 @@ bool TComboBox::handleMouse(int mouseY, int mouseX) noexcept
         return true;
     }
     
-    if (popupVisible) {
-        int popupRow = row + 1;
-        int maxItems = qMin(8, items.size());
-        
-        for (int i = 0; i < maxItems; ++i) {
-            int itemRow = popupRow + 1 + i;
-            if (mouseY == itemRow && mouseX >= col && mouseX < col + displayWidth) {
-                const int offset = qBound(0, highlightIdx - 3, int(items.size()) - maxItems);
-                selectItem(offset + i);
-                return true;
-            }
+    if (popupVisible && mouseX >= col && mouseX < col + displayWidth) {
+        const int item = mouseY - popupRow - 1;
+        if (item >= 0 && item < popupCount) {
+            selectItem(firstItem + item);
+            return true;
         }
     }
-    
+
     return false;
 }
 

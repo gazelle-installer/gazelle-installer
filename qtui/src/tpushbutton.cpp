@@ -1,3 +1,4 @@
+#include "qtui/displaytext.h"
 #include "qtui/tpushbutton.h"
 #include <ncurses.h>
 
@@ -33,7 +34,7 @@ void TPushButton::render() noexcept
         attron(A_DIM);
     }
     
-    mvprintw(row, col, "%s", displayText.toUtf8().constData());
+    mvprintw(row, col, "%s", displayLeft(displayText, COLS - col).toUtf8().constData());
     
     if (!enabled) {
         attroff(A_DIM);
@@ -49,7 +50,7 @@ bool TPushButton::handleMouse(int mouseY, int mouseX) noexcept
     if (!enabled || !visible) return false;
     
     QString displayText = "[ " + buttonText + " ]";
-    int textLen = displayText.length();
+    int textLen = displayWidth(displayText);
     
     if (mouseY == row && mouseX >= col && mouseX < col + textLen) {
         click();

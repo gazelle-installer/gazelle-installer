@@ -1,3 +1,4 @@
+#include "qtui/displaytext.h"
 #include "tuitreetable.h"
 #include <QTimer>
 #include <algorithm>
@@ -118,7 +119,7 @@ QRect TuiTreeTable::cellRect(int r, int c) const
 
 static void drawText(const QRect &cell, const QString &text)
 {
-    if (cell.width() > 0) mvaddstr(cell.y(), cell.x(), text.left(cell.width()).toUtf8().constData());
+    if (cell.width() > 0) mvaddstr(cell.y(), cell.x(), qtui::displayLeft(text, cell.width()).toUtf8().constData());
 }
 
 void TuiTreeTable::render(const QRect &rect)
@@ -146,14 +147,16 @@ void TuiTreeTable::render(const QRect &rect)
             if (text.isEmpty() && (idx.flags() & Qt::ItemIsEditable)) text = u"-"_s;
             if (c == 0 && rows[r].depth) text.prepend(QString(rows[r].depth * 2, ' ') + u"├─"_s);
             if (idx == current) attron(A_REVERSE);
-            drawText(cell, text.leftJustified(cell.width(), ' '));
+            mvhline(cell.y(), cell.x(), ' ', cell.width());
+            drawText(cell, text);
             if (idx == current) attroff(A_REVERSE);
         }
     }
-    if (body.width() >= 7) {
-        if (scroll > 0) mvaddstr(body.bottom(), body.left(), "▲ more");
-        if (scroll + capacity() < rows.size()) mvaddstr(body.bottom(), body.right() - 5, "▼ more");
-    }
+    const int upWidth = qtui::displayWidth(u"▲ more");
+    const int downWidth = qtui::displayWidth(u"▼ more");
+    if (scroll > 0 && body.width() > upWidth) mvaddstr(body.bottom(), body.left(), "▲ more");
+    if (scroll + capacity() < rows.size() && body.width() > downWidth)
+        mvaddstr(body.bottom(), body.right() - downWidth + 1, "▼ more");
     renderEditor();
 }
 
@@ -231,7 +234,8 @@ void TuiTreeTable::renderEditor()
             attron(attrs);
             auto text = options[firstChoice + i].label;
             if (text.isEmpty()) text = u"-"_s;
-            drawText({popup.x(), popup.y() + i, popup.width(), 1}, text.leftJustified(popup.width(), ' '));
+            mvhline(popup.y() + i, popup.x(), ' ', popup.width());
+            drawText({popup.x(), popup.y() + i, popup.width(), 1}, text);
             attroff(attrs);
         }
     } else {

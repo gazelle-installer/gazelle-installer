@@ -1,3 +1,4 @@
+#include "qtui/displaytext.h"
 #include "qtui/tmessagebox.h"
 #include <ncurses.h>
 #include <QList>
@@ -54,6 +55,7 @@ QList<TMessageBox::StandardButton> TMessageBox::getButtonList() const noexcept
     if (buttons & Abort) result.append(Abort);
     if (buttons & Retry) result.append(Retry);
     if (buttons & Ignore) result.append(Ignore);
+    if (result.isEmpty()) result.append(Ok);
     
     return result;
 }
@@ -78,24 +80,25 @@ QString TMessageBox::getButtonText(StandardButton button) const noexcept
 void TMessageBox::render() noexcept
 {
     if (!visible) return;
+    buttonRects.clear();
+    if (terminalTooSmall()) { drawSizeHint(); refresh(); return; }
     
     int maxY, maxX;
     getmaxyx(stdscr, maxY, maxX);
     
     QList<StandardButton> btnList = getButtonList();
     
-    int width = qMax(50, messageText.length() + 10);
+    int width = qMax(50, displayWidth(messageText) + 10);
     if (!titleText.isEmpty()) {
-        width = qMax(width, titleText.length() + 6);
+        width = qMax(width, displayWidth(titleText) + 6);
     }
-    width = qMin(width, maxX - 4);
-    
+
     int buttonAreaWidth = 0;
     for (auto btn : btnList) {
-        buttonAreaWidth += getButtonText(btn).length() + 4;
+        buttonAreaWidth += displayWidth(getButtonText(btn)) + 4;
     }
     buttonAreaWidth += (btnList.size() - 1) * 2;
-    width = qMax(width, buttonAreaWidth + 4);
+    width = qMin(maxX - 4, qMax(width, buttonAreaWidth + 4));
     
     int height = 10;
     int startY = (maxY - height) / 2;
@@ -107,8 +110,8 @@ void TMessageBox::render() noexcept
     
     if (!titleText.isEmpty()) {
         attron(COLOR_PAIR(1) | A_BOLD);
-        QString title = " " + titleText + " ";
-        mvprintw(startY, startX + (width - title.length()) / 2, "%s", title.toUtf8().constData());
+        QString title = displayLeft(" " + titleText + " ", width - 2);
+        mvprintw(startY, startX + (width - displayWidth(title)) / 2, "%s", title.toUtf8().constData());
         attroff(COLOR_PAIR(1) | A_BOLD);
     }
     
@@ -139,20 +142,20 @@ void TMessageBox::render() noexcept
     QStringList lines = messageText.split('\n');
     int lineY = contentY;
     for (const QString &line : lines) {
-        QString wrappedLine = line;
-        if (wrappedLine.length() > textWidth) {
-            wrappedLine = wrappedLine.left(textWidth - 3) + "...";
-        }
+        const QString wrappedLine = displayElided(line, textWidth);
         mvprintw(lineY++, textStartX, "%s", wrappedLine.toUtf8().constData());
         if (lineY >= startY + height - 4) break;
     }
     
     int buttonY = startY + height - 3;
-    int totalBtnWidth = buttonAreaWidth;
+    const bool showAll = buttonAreaWidth <= width - 2;
+    const int totalBtnWidth = showAll ? buttonAreaWidth : displayWidth(getButtonText(btnList[selectedButton])) + 4;
     int btnStartX = startX + (width - totalBtnWidth) / 2;
     
     int currentX = btnStartX;
+    buttonRects.resize(btnList.size());
     for (int i = 0; i < btnList.size(); ++i) {
+        if (!showAll && i != selectedButton) continue;
         QString btnText = "[ " + getButtonText(btnList[i]) + " ]";
         
         if (i == selectedButton) {
@@ -165,7 +168,9 @@ void TMessageBox::render() noexcept
             attroff(COLOR_PAIR(2) | A_BOLD);
         }
         
-        currentX += btnText.length() + 2;
+        const int buttonWidth = displayWidth(btnText);
+        buttonRects[i] = {currentX, buttonY, buttonWidth, 1};
+        currentX += buttonWidth + 2;
     }
     
     refresh();
@@ -190,9 +195,6 @@ TMessageBox::StandardButton TMessageBox::exec() noexcept
     show();
     
     QList<StandardButton> btnList = getButtonList();
-    if (btnList.isEmpty()) {
-        btnList.append(Ok);
-    }
     
     if (defaultBtn != NoButton) {
         for (int i = 0; i < btnList.size(); ++i) {
@@ -212,6 +214,8 @@ TMessageBox::StandardButton TMessageBox::exec() noexcept
         timeout(-1);
         int ch = getch();
         
+        if (ch == KEY_RESIZE) { clearok(stdscr, TRUE); continue; }
+        if (terminalTooSmall() && ch != 27) continue;
         if (ch == 27) {
             if (escapeBtn != NoButton) {
                 result = escapeBtn;
@@ -230,40 +234,11 @@ TMessageBox::StandardButton TMessageBox::exec() noexcept
             MEVENT event;
             if (getmouse(&event) == OK) {
                 if (event.bstate & BUTTON1_CLICKED) {
-                    int maxY, maxX;
-                    getmaxyx(stdscr, maxY, maxX);
-                    
-                    int width = qMax(50, messageText.length() + 10);
-                    if (!titleText.isEmpty()) {
-                        width = qMax(width, titleText.length() + 6);
-                    }
-                    width = qMin(width, maxX - 4);
-                    
-                    int buttonAreaWidth = 0;
-                    for (auto btn : btnList) {
-                        buttonAreaWidth += getButtonText(btn).length() + 4;
-                    }
-                    buttonAreaWidth += (btnList.size() - 1) * 2;
-                    width = qMax(width, buttonAreaWidth + 4);
-                    
-                    int height = 10;
-                    int startY = (maxY - height) / 2;
-                    int startX = (maxX - width) / 2;
-                    int buttonY = startY + height - 3;
-                    int totalBtnWidth = buttonAreaWidth;
-                    int btnStartX = startX + (width - totalBtnWidth) / 2;
-                    
-                    if (event.y == buttonY) {
-                        int currentX = btnStartX;
-                        for (int i = 0; i < btnList.size(); ++i) {
-                            QString btnText = "[ " + getButtonText(btnList[i]) + " ]";
-                            if (event.x >= currentX && event.x < currentX + btnText.length()) {
-                                selectedButton = i;
-                                result = btnList[selectedButton];
-                                done = true;
-                                break;
-                            }
-                            currentX += btnText.length() + 2;
+                    for (int i = 0; i < buttonRects.size(); ++i) {
+                        if (buttonRects[i].contains(event.x, event.y)) {
+                            result = btnList[i];
+                            done = true;
+                            break;
                         }
                     }
                 }

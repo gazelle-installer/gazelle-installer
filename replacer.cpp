@@ -29,6 +29,7 @@
 #include <QMessageBox>
 #include "ui/qmessagebox.h"
 #include "ui/context.h"
+#include "qtui/displaytext.h"
 #include <QRegularExpression>
 #include "mprocess.h"
 #include "partman.h"
@@ -280,69 +281,48 @@ bool Replacer::promptPass() noexcept
 
     if (ui::Context::isTUI()) {
         ui::Context::TerminalModal modal;
-        // TUI mode: use ncurses for password input
-        const int dialogHeight = 8;
-        const int dialogWidth = 50;
-        int maxY, maxX;
-        getmaxyx(stdscr, maxY, maxX);
-        const int startY = (maxY - dialogHeight) / 2;
-        const int startX = (maxX - dialogWidth) / 2;
-
-        WINDOW *win = newwin(dialogHeight, dialogWidth, startY, startX);
-        box(win, 0, 0);
-
-        // Title
-        const QString title = tr("Unlock encrypted volumes");
-        mvwprintw(win, 0, (dialogWidth - title.length()) / 2, " %s ", title.toUtf8().constData());
-
-        // Password label and input
-        mvwprintw(win, 2, 2, "%s", tr("Password:").toUtf8().constData());
-
-        // Input field
-        char password[256] = {0};
-        mvwprintw(win, 3, 2, "[");
-        mvwprintw(win, 3, dialogWidth - 3, "]");
-
-        // Instructions
-        mvwprintw(win, 5, 2, "ENTER=OK  ESC=Ignore");
-
-        wrefresh(win);
-        curs_set(1);
-        echo();
-        noecho(); // Don't echo password characters
-
-        // Read password with asterisks
-        int ch;
-        int pos = 0;
-        wmove(win, 3, 3);
-        while ((ch = wgetch(win)) != '\n' && ch != 27) { // 27 = ESC
-            if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
-                if (pos > 0) {
-                    pos--;
-                    password[pos] = '\0';
-                    mvwaddch(win, 3, 3 + pos, ' ');
-                    wmove(win, 3, 3 + pos);
-                }
-            } else if (pos < 254 && ch >= 32 && ch < 127) {
-                password[pos++] = ch;
-                password[pos] = '\0';
-                waddch(win, '*');
+        constexpr int height = 8, width = 50;
+        QByteArray password;
+        int key = ERR;
+        while (key != 27) {
+            if (qtui::terminalTooSmall()) {
+                qtui::drawSizeHint();
+                refresh();
+                key = getch();
+                continue;
             }
-            wrefresh(win);
+            WINDOW *win = newwin(height, width, (LINES - height) / 2, (COLS - width) / 2);
+            if (!win) break;
+            keypad(win, TRUE);
+            box(win, 0, 0);
+            const QString title = qtui::displayLeft(" "_L1 + tr("Unlock encrypted volumes") + ' ', width - 2);
+            mvwaddstr(win, 0, (width - qtui::displayWidth(title)) / 2, title.toUtf8().constData());
+            mvwaddstr(win, 2, 2, qtui::displayLeft(tr("Password:"), width - 4).toUtf8().constData());
+            mvwaddch(win, 3, 2, '[');
+            mvwaddch(win, 3, width - 3, ']');
+            mvwaddstr(win, 5, 2, "ENTER=OK  ESC=Ignore");
+            curs_set(1);
+            do {
+                const int stars = qMin(int(password.size()), width - 7);
+                mvwhline(win, 3, 3, ' ', width - 6);
+                mvwhline(win, 3, 3, '*', stars);
+                wmove(win, 3, 3 + stars);
+                key = wgetch(win);
+                if (key == KEY_BACKSPACE || key == 127 || key == 8) password.chop(1);
+                else if (password.size() < 254 && key >= 32 && key < 127) password.append(char(key));
+            } while (key != KEY_RESIZE && key != '\n' && key != KEY_ENTER && key != 27);
+            delwin(win);
+            if (key != KEY_RESIZE) break;
+            clearok(stdscr, TRUE);
+            erase();
+            refresh();
         }
-
         curs_set(0);
-        delwin(win);
         touchwin(stdscr);
         refresh();
-
-        if (ch == 27 || pos == 0) { // ESC pressed or empty password
-            return false;
-        }
-
-        cryptoPass = QByteArray(password);
-        memset(password, 0, sizeof(password)); // Clear from memory
-        return true;
+        if (key == '\n' || key == KEY_ENTER) cryptoPass = password;
+        password.fill('#');
+        return !cryptoPass.isEmpty();
     }
 
     // GUI mode: use QDialog
