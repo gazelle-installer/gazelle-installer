@@ -264,13 +264,10 @@ QWidget *PartMan::createPartitionEditor(QWidget *parent)
     return box;
 }
 
-std::vector<PartMan::Device *> PartMan::editableDevices() const
+bool PartMan::listedInTable(const QModelIndex &index) const
 {
-    std::vector<Device *> devices;
-    for (Iterator it(*this); Device *device = *it; it.next()) {
-        if (device->type != Device::VIRTUAL_DEVICES && (brave || !device->flags.bootRoot)) devices.push_back(device);
-    }
-    return devices;
+    const auto *device = item(index);
+    return device && device->type != Device::VIRTUAL_DEVICES && (brave || !device->flags.bootRoot);
 }
 
 PartMan::~PartMan()
@@ -1992,7 +1989,7 @@ QVariant PartMan::data(const QModelIndex &index, int role) const noexcept
     }
     case Editor::NumberRangeRole:
         if (index.column() == COL_SIZE)
-            return QVariant::fromValue(Editor::NumberRange{0, qMax(0LL, device->driveFreeSpace() / MB), true});
+            return QVariant::fromValue(Editor::NumberRange{0, double(qMax(0LL, device->driveFreeSpace())) / MB, true, true});
         if (index.column() == COL_PASS)
             return QVariant::fromValue(Editor::NumberRange{0, 99, false}); // QSpinBox default range.
         return {};
@@ -2246,9 +2243,9 @@ QModelIndex PartMan::parent(const QModelIndex &index) const noexcept
     if (!pdevice || pdevice == root) return QModelIndex();
     return createIndex(pdevice->row(), 0, pdevice);
 }
-inline PartMan::Device *PartMan::item(const QModelIndex &index) const noexcept
+PartMan::Device *PartMan::item(const QModelIndex &index) const noexcept
 {
-    return static_cast<Device *>(index.internalPointer());
+    return index.model() == this ? static_cast<Device *>(index.internalPointer()) : nullptr;
 }
 int PartMan::rowCount(const QModelIndex &parent) const noexcept
 {
@@ -2421,7 +2418,18 @@ void PartMan::Device::sortChildren() noexcept
         if (l->order != r->order) return l->order < r->order;
         return l->name < r->name;
     };
-    std::sort(children.begin(), children.end(), cmp);
+    if (!std::is_sorted(children.begin(), children.end(), cmp)) {
+        emit partman.layoutAboutToBeChanged();
+        const auto before = partman.persistentIndexList();
+        std::sort(children.begin(), children.end(), cmp);
+        QModelIndexList after;
+        for (const QModelIndex &idx : before) {
+            Device *device = partman.item(idx);
+            after.append(partman.createIndex(device->row(), idx.column(), device));
+        }
+        partman.changePersistentIndexList(before, after);
+        emit partman.layoutChanged();
+    }
     for (Device *c : std::as_const(children)) {
         partman.notifyChange(c);
     }
@@ -2886,12 +2894,13 @@ QWidget *PartMan::ItemDelegate::createEditor(QWidget *parent, const QStyleOption
         return nullptr;
     case Editor::Kind::Number: {
         auto *spin = new QSpinBox(parent);
-        if (index.data(Editor::NumberRangeRole).value<Editor::NumberRange>().sizeInMiB) {
+        const auto range = index.data(Editor::NumberRangeRole).value<Editor::NumberRange>();
+        if (range.sizeInMiB) {
             spin->setSuffix(u"MB"_s);
             spin->setStepType(QSpinBox::AdaptiveDecimalStepType);
             spin->setAccelerated(true);
-            spin->setSpecialValueText(u"MAX"_s);
         }
+        if (range.zeroMeansMax) spin->setSpecialValueText(u"MAX"_s);
         widget = spin;
         break;
     }
@@ -2928,7 +2937,7 @@ void PartMan::ItemDelegate::setEditorData(QWidget *editor, const QModelIndex &in
     const QVariant value = index.data(Qt::EditRole);
     if (auto *spin = qobject_cast<QSpinBox *>(editor)) {
         const auto range = index.data(Editor::NumberRangeRole).value<Editor::NumberRange>();
-        spin->setRange(int(range.minimum), int(range.maximum));
+        spin->setRange(int(range.minimum), int(qint64(range.maximum)));
         spin->setValue(value.toInt());
     } else if (auto *combo = qobject_cast<QComboBox *>(editor)) {
         combo->clear();

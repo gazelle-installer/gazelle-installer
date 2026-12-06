@@ -107,7 +107,8 @@ public:
     QStandardItemModel plan;
     const ui::FormPage &partitionPage() const { return partitions; }
     QWidget *createPartitionEditor(QWidget *parent);
-    std::vector<Device *> editableDevices() const;
+    bool listedInTable(const QModelIndex &index) const;
+    Device *item(const QModelIndex &index) const noexcept;
     bool canAdd(const Device *device) const;
     void clearDrive(Device *device);
     Device *addDevice(Device *device);
@@ -171,7 +172,6 @@ private:
         int role = Qt::DisplayRole) const noexcept override;
     QModelIndex index(int row, int column, const QModelIndex &parent = QModelIndex()) const override;
     QModelIndex parent(const QModelIndex &index) const noexcept override;
-    Device *item(const QModelIndex &index) const noexcept;
     int rowCount(const QModelIndex &parent = QModelIndex()) const noexcept override;
     inline int columnCount(const QModelIndex &) const noexcept override { return TREE_COLUMNS; }
 public:

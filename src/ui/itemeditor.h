@@ -24,9 +24,10 @@ struct Choice {
 };
 
 struct NumberRange {
-    qint64 minimum;
-    qint64 maximum;
-    bool sizeInMiB; // Zero requests all available space.
+    qint64 minimum = 0;
+    double maximum = 0; // A disk can have a fraction of a MiB left.
+    bool sizeInMiB = false;
+    bool zeroMeansMax = false;
 };
 
 } // namespace ui::ItemEditor

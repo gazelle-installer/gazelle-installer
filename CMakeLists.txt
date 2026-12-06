@@ -43,6 +43,7 @@ add_library(installer-wizard OBJECT
     src/ui/tuishell.cpp src/ui/tuishell.h
     src/ui/context.cpp src/ui/context.h
     src/ui/qmessagebox.cpp src/ui/qmessagebox.h
+    src/ui/tuitreetable.cpp src/ui/tuitreetable.h
     src/ui/itemeditor.h
     src/ui/formpage.cpp src/ui/formpage.h
     src/ui/qtform.cpp src/ui/qtform.h
@@ -100,7 +101,7 @@ set_target_properties(installer-wizard minstall PROPERTIES AUTOUIC OFF)
 option(BUILD_TESTING "Build the wizard navigation tests" OFF)
 if(BUILD_TESTING)
     enable_testing()
-    add_executable(test-wizard tests/wizard.cpp)
+    add_executable(test-wizard tests/wizard.cpp tests/tuitreetable.cpp)
     set_target_properties(test-wizard PROPERTIES AUTOUIC OFF)
     target_link_libraries(test-wizard PRIVATE installer-wizard)
     build_compilation_setup(test-wizard)

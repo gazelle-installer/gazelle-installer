@@ -30,6 +30,8 @@
 
 using Wizard::Step;
 
+void checkTuiTreeTable();
+
 static void writeFixture(const QString &path, const QByteArray &contents)
 {
     QFile file(path);
@@ -142,8 +144,8 @@ esac
     const auto size = cell(PartMan::COL_SIZE);
     auto *spin = qobject_cast<QSpinBox *>(editor(size));
     const auto range = size.data(Editor::NumberRangeRole).value<Editor::NumberRange>();
-    if (!spin || !range.sizeInMiB || spin->minimum() != 0 || range.maximum != part->driveFreeSpace() / MB
-        || spin->maximum() != range.maximum || spin->specialValueText() != "MAX" || spin->suffix() != "MB"
+    if (!spin || !range.sizeInMiB || spin->minimum() != 0 || range.maximum != double(part->driveFreeSpace()) / MB
+        || spin->maximum() != int(range.maximum) || spin->specialValueText() != "MAX" || spin->suffix() != "MB"
         || spin->value() != part->size / MB || spin->value() != size.data(Qt::EditRole).toLongLong())
         qFatal("Size editor range, units or initial value changed");
     spin->setValue(0);
@@ -409,6 +411,7 @@ int main(int argc, char **argv)
         terminal = std::tmpfile();
         if (!terminal || !(screen = newterm("xterm", terminal, terminal))) qFatal("Could not open test terminal");
         ui::Context::forceTUI();
+        if (mode == "regular") checkTuiTreeTable();
     }
 
     {

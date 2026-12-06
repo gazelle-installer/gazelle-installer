@@ -133,7 +133,6 @@ void TuiForm::render(int lastRow)
         appendChildren(appendChildren, {}, 0);
         documentText = actions.join('\n');
     } else if (introduction) mvaddstr(3, 2, introduction().left(qMax(0, COLS - 3)).toUtf8().constData());
-    if (focused >= 0 && !rows[focused].enabled()) moveFocus(1);
     int labelWidth = 0;
     for (const Row &row : rows) {
         if (row.edit || row.combo) labelWidth = qMax(labelWidth, int(row.field->label.size()));
@@ -206,8 +205,9 @@ void TuiForm::render(int lastRow)
     else curs_set(0);
 }
 
-QList<TuiForm::HintLine> TuiForm::footer() const
+QList<TuiForm::HintLine> TuiForm::footer()
 {
+    if (focused >= 0 && !rows[focused].enabled()) moveFocus(1);
     if (!message.isEmpty()) return {{{message}}};
     if (focused >= 0) {
         const auto *field = rows[focused].field;

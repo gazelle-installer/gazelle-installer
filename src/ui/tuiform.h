@@ -14,6 +14,7 @@ namespace ui {
 
 class TuiForm : public QObject
 {
+    Q_OBJECT
 public:
     TuiForm(const FormPage &page, QObject *parent);
     struct Hint {
@@ -22,7 +23,7 @@ public:
     };
     using HintLine = QList<Hint>;
     const QString &pageTitle() const { return title; }
-    virtual QList<HintLine> footer() const;
+    virtual QList<HintLine> footer();
     virtual void render(int lastRow);
     void handleKey(int key);
     virtual void handleMouse(int y, int x, int state = 0);
@@ -32,6 +33,12 @@ public:
     void showError(const FormError &error);
     virtual void leave();
     void clearError() { message.clear(); }
+
+signals:
+    void repaintRequested();
+
+protected:
+    const QString &errorMessage() const { return message; }
 
 private:
     struct Row {

@@ -44,7 +44,14 @@ void TuiShell::pollProgress()
 
 QWidget *TuiShell::createPage(int step, const ui::FormPage &page, const QtFactory &, const TuiFactory &tui)
 {
-    forms.insert(step, tui ? tui() : new ui::TuiForm(page, this));
+    auto *form = tui ? tui() : new ui::TuiForm(page, this);
+    forms.insert(step, form);
+    connect(form, &ui::TuiForm::repaintRequested, this, [this, step] {
+        if (wizard.getCurrentPage() == step) {
+            renderCurrentPage();
+            refresh();
+        }
+    });
     return new QWidget(gui->widgetStack);
 }
 
