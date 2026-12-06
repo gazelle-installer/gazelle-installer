@@ -40,21 +40,20 @@
 #undef timeout
 
 using namespace Qt::Literals::StringLiterals;
+using ui::FormField;
 
 Replacer::Replacer(class MProcess &mproc, class PartMan *pman, Ui::MeInstall &ui, Crypto &cman, class MIni &appConf)
-    : installation({}, QCoreApplication::translate("MeInstall", "Installation"), QString()),
-      scanAction({}, QCoreApplication::translate("MeInstall", "Scan for existing installations"), QString()),
+    : installation(FormField::dropdown({}, QCoreApplication::translate("MeInstall", "Installation"))),
+      scanAction(FormField::button({}, QCoreApplication::translate("MeInstall", "Scan for existing installations"), [this] { scan(true, true); })),
       page{QCoreApplication::translate("MeInstall", "Replace an existing installation"), {&installation, &scanAction}},
       proc(mproc), partman(pman), gui(ui), crypto(cman)
 {
     appConf.setSection(u"Storage"_s);
     installFromRootDevice = appConf.getBoolean(u"InstallFromRootDevice"_s);
     appConf.setSection();
-    installation.dropdown = true;
     installation.requiredMessage = tr("No existing installation selected.");
     page.terminalHint = tr("TAB: switch fields | R: rescan | Ctrl-N: continue");
     scanAction.shortcut = 'r';
-    scanAction.activate = [this] { scan(true, true); };
     page.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Replace existing installation") + "</b><br/>"_L1
             + QCoreApplication::translate("MInstall", "If you have an existing installation, you can use this function to replace it with a fresh installation.") + "</p>"_L1
             "<p>"_L1 + QCoreApplication::translate("MInstall", "This is particularly useful if you are upgrading from a previous version and want to preserve your data.") + "</p>"_L1

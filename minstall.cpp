@@ -389,7 +389,6 @@ void MInstall::setupInstallerPages()
                 " It is solely your responsibility to backup your data before proceeding.") + "</p>"_L1;
     splashPage.help = termsPage.help;
     keyboardAction.visible = ui::Context::isGUI();
-    keyboardAction.activate = [this] { runKeyboardSetup(); };
     termsPage.terminalHint = tr("Press ENTER or SPACE to continue");
     tipsPage.title = QCoreApplication::translate("MeInstall", "Tips");
     tipsPage.fields = {&restart};
@@ -602,6 +601,12 @@ void MInstall::installForm(int step, RegisteredForm &form)
     name[0] = name[0].toUpper();
     widget->setObjectName(u"page"_s + name);
     gui.widgetStack->insertWidget(step, widget);
+}
+
+const ui::FormPage *MInstall::pageDefinition(int step) const
+{
+    const auto it = forms.constFind(step);
+    return it == forms.cend() ? nullptr : it->page;
 }
 
 ui::TuiForm *MInstall::terminalForm(int step) const

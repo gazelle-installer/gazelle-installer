@@ -34,26 +34,26 @@
 #include "wizardsteps.h"
 
 using namespace Qt::Literals::StringLiterals;
+using ui::FormField;
 
 AutoPart::AutoPart(MProcess &mproc, Core &mcore, PartMan *pman,
     Ui::MeInstall &ui, MIni &appConf, QObject *parent) noexcept
     : QObject(parent), proc(mproc), core(mcore), gui(ui), partman(pman),
-      mode(u"Target"_s, {}, {
+      mode(FormField::radio(u"Target"_s, {}, {
           {u"Drives"_s, QCoreApplication::translate("MeInstall", "Regular install using the entire disk")},
           {u"Partitions"_s, QCoreApplication::translate("MeInstall", "Customize the disk layout")},
           {u"Replace"_s, QCoreApplication::translate("MeInstall", "Replace existing installation") + " ("_L1
-              + QCoreApplication::translate("MInstall", "Experimental", "As In feature is not polished and may not work properly") + ')'}}),
-      dual({}, QCoreApplication::translate("MeInstall", "Dual drive"), false),
-      system(u"System"_s, QCoreApplication::translate("MeInstall", "System drive:"), QString()),
-      home(u"Home"_s, QCoreApplication::translate("MeInstall", "Home drive:"), QString()),
-      encrypt(u"Encrypt"_s, QCoreApplication::translate("MeInstall", "Encrypt"), false),
-      rootPercent(u"RootPortion"_s, tr("Root"), 100, 0, 100, u"%"_s),
-      homePercent({}, tr("Home"), 0, 0, 100, u"%"_s),
+              + QCoreApplication::translate("MInstall", "Experimental", "As In feature is not polished and may not work properly") + ')'}})),
+      dual(FormField::checkBox({}, QCoreApplication::translate("MeInstall", "Dual drive"), false)),
+      system(FormField::dropdown(u"System"_s, QCoreApplication::translate("MeInstall", "System drive:"))),
+      home(FormField::dropdown(u"Home"_s, QCoreApplication::translate("MeInstall", "Home drive:"))),
+      encrypt(FormField::checkBox(u"Encrypt"_s, QCoreApplication::translate("MeInstall", "Encrypt"), false)),
+      rootPercent(FormField::number(u"RootPortion"_s, tr("Root"), 100, 0, 100, u"%"_s)),
+      homePercent(FormField::number({}, tr("Home"), 0, 0, 100, u"%"_s)),
       page{QCoreApplication::translate("MeInstall", "Select type of installation"),
           {&mode, &dual, &system, &home, &rootPercent, &homePercent, &encrypt}}
 {
     rootPercent.slider = true;
-    home.dropdown = system.dropdown = true;
     home.requiredMessage = system.requiredMessage = tr("Cannot find selected drive.");
     connect(&rootPercent, &ui::FormField::valueChanged, this, [this] { setPercent(rootPercent.value().toInt()); });
     connect(&homePercent, &ui::FormField::valueChanged, this, [this] { setPercent(100 - homePercent.value().toInt()); });
@@ -97,14 +97,14 @@ void AutoPart::manageConfig(MSettings &config) noexcept
     if (config.isSave() && replacing()) return;
     mode.manageConfig(config);
     if (config.isSave() && !entireDrive()) return;
-    const auto storedHome = config.getString(home.key);
-    if (!config.isSave()) dual.setValue(!storedHome.isEmpty() && storedHome != config.getString(system.key));
+    const auto storedHome = config.getString(home.configKey);
+    if (!config.isSave()) dual.setValue(!storedHome.isEmpty() && storedHome != config.getString(system.configKey));
     system.manageConfig(config);
     encrypt.manageConfig(config);
     if (dual.value().toBool()) {
         home.manageConfig(config);
     } else {
-        if (config.isSave()) config.setString(home.key, system.value().toString());
+        if (config.isSave()) config.setString(home.configKey, system.value().toString());
         rootPercent.manageConfig(config);
     }
 }

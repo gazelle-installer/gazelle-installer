@@ -23,23 +23,28 @@ class FormField : public QObject
     Q_OBJECT
 
 public:
-    FormField(const QString &key, const QString &label, const QString &text, const QString &placeholder = {});
-    FormField(const QString &key, const QString &label, bool checked);
-    FormField(const QString &key, const QString &label, QList<FormChoice> choices);
+    enum class Kind { Text, Password, CheckBox, Number, Radio, Dropdown, Button };
+
+    static FormField text(const QString &configKey, const QString &label, const QString &initial = {}, const QString &placeholder = {});
+    static FormField password(const QString &label, int limit);
+    static FormField checkBox(const QString &configKey, const QString &label, bool checked);
+    static FormField number(const QString &configKey, const QString &label, int initial, int minimum, int maximum, const QString &suffix);
+    static FormField radio(const QString &configKey, const QString &label, QList<FormChoice> choices);
+    static FormField dropdown(const QString &configKey, const QString &label);
+    static FormField button(const QString &objectName, const QString &label, std::function<void()> activate);
+
+    const Kind kind;
+    const QString configKey;
     QList<FormChoice> choices;
-    bool dropdown = false;
     void setOptions(QList<FormChoice> options, const QString &selected);
     int choiceIndex(const QString &value) const;
     std::function<void()> activate{};
     int functionKey = 0;
     QChar shortcut{};
-    FormField(const QString &key, const QString &label, int initial, int minimum, int maximum, const QString &suffix);
-    bool isNumber() const { return current.metaType().id() == QMetaType::Int; }
     int minimum = 0, maximum = 0, singleStep = 1;
     QString suffix;
     bool slider = false;
     void setRange(int low, int high);
-    const QString key;
     QString label;
     void setLabel(const QString &text);
     const QString placeholder;
@@ -51,7 +56,6 @@ public:
     QString requiredMessage;
     void setEnabled(bool enable);
     int passwordLimit = 0;
-    bool isCheckBox() const { return current.metaType().id() == QMetaType::Bool; }
     void manageConfig(MSettings &config);
     const QVariant &value() const { return current; }
     void setValue(const QVariant &value);
@@ -68,6 +72,16 @@ signals:
     void configErrorChanged(bool invalid);
 
 private:
+    struct Options {
+        QList<FormChoice> choices{};
+        std::function<void()> activate{};
+        int minimum = 0, maximum = 0;
+        QString suffix{};
+        QString placeholder{};
+        int passwordLimit = 0;
+        QString objectName{};
+    };
+    FormField(Kind kind, const QString &configKey, const QString &label, QVariant initial, Options options);
     QVariant current;
     bool configError = false;
 };
@@ -85,6 +99,9 @@ struct PasswordFields {
     const int minimum;
     FormError error() const;
     void load(MSettings &config);
+
+private:
+    const QString loadKey;
 };
 
 struct FormPage {

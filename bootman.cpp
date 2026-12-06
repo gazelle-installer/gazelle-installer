@@ -32,17 +32,18 @@
 #include "wizardsteps.h"
 
 using namespace Qt::Literals::StringLiterals;
+using ui::FormField;
 
 BootMan::BootMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui,
     MIni &appConf, const QCommandLineParser &appArgs, QObject *parent) noexcept
     : QObject(parent), proc(mproc), core(mcore), gui(ui),
-      installGrub(u"Install"_s, QCoreApplication::translate("MeInstall", "Install GRUB for Linux and Windows"), true),
-      target(u"TargetType"_s, QCoreApplication::translate("MeInstall", "Location to install on:"),
+      installGrub(FormField::checkBox(u"Install"_s, QCoreApplication::translate("MeInstall", "Install GRUB for Linux and Windows"), true)),
+      target(FormField::radio(u"TargetType"_s, QCoreApplication::translate("MeInstall", "Location to install on:"),
           {{u"MBR"_s, QCoreApplication::translate("MeInstall", "MBR"), QCoreApplication::translate("MeInstall", "Master Boot Record")},
            {u"PBR"_s, QCoreApplication::translate("MeInstall", "PBR"), QCoreApplication::translate("MeInstall", "Partition Boot Record")},
-           {u"ESP"_s, QCoreApplication::translate("MeInstall", "ESP"), QCoreApplication::translate("MeInstall", "EFI System Partition"), {}, false}}),
-      location(u"Location"_s, tr("System boot disk:"), QString()),
-      hostSpecific(u"HostSpecific"_s, QCoreApplication::translate("MeInstall", "Generate host-specific initramfs image"), false),
+           {u"ESP"_s, QCoreApplication::translate("MeInstall", "ESP"), QCoreApplication::translate("MeInstall", "EFI System Partition"), {}, false}})),
+      location(FormField::dropdown(u"Location"_s, tr("System boot disk:"))),
+      hostSpecific(FormField::checkBox(u"HostSpecific"_s, QCoreApplication::translate("MeInstall", "Generate host-specific initramfs image"), false)),
       page{QCoreApplication::translate("MInstall", "Boot Loader"), {&installGrub, &target, &location, &hostSpecific}},
       partman(pman)
 {
@@ -60,7 +61,6 @@ BootMan::BootMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui,
             "<p>"_L1 + QCoreApplication::translate("MInstall", "If you choose to install GRUB to Partition Boot Record (PBR) instead, then GRUB will be installed at the beginning of the specified partition. This option is for experts only.") + "</p>"_L1
             "<p>"_L1 + QCoreApplication::translate("MInstall", "If you uncheck the Install GRUB box, GRUB will not be installed at this time. This option is for experts only.") + "</p>"_L1
         "<p>"_L1 + QCoreApplication::translate("MInstall", "Generate host-specific initramfs will try to create an initramfs tailored for the particular device rather than a generic all-purpose initramfs. This option is for experts only.") + "</p>"_L1;
-    location.dropdown = true;
     location.requiredMessage = tr("Select a boot device.");
     connect(&target, &ui::FormField::valueChanged, this, &BootMan::updateTarget);
     connect(&installGrub, &ui::FormField::valueChanged, this, [this] {

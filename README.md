@@ -50,9 +50,11 @@ field order, default or rule, start with the module below.
 1. Define the fields and a `ui::FormPage` in the owning module. The order of
    `page.fields` is the display order. For example, `Oobe::setupNetworkPage()`
    in `oobe.cpp` lists the fields and sets their defaults, help and validation.
-   The fields are members of `Oobe`, so both views use the same values. Their
-   constructor arguments define the labels and saved config keys. Preserve
-   existing keys when changing labels or moving fields.
+   The fields are members of `Oobe`, so both views use the same values.
+   Choose the field kind with a factory such as `FormField::text` or
+   `FormField::checkBox`. Their first argument is the saved config key.
+   Keep that key when changing labels or moving fields. Buttons take a widget
+   name for lookups and passwords can load a legacy value without saving it.
    Use `page.checkInput` for live checks that control whether Next is enabled.
    Use `page.validateForward` for checks or confirmations that should run only
    when advancing. Its `automatic` argument identifies unattended runs.

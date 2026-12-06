@@ -6,24 +6,49 @@
 
 namespace ui {
 
-FormField::FormField(const QString &key, const QString &label, const QString &text, const QString &placeholder)
-    : key(key), label(label), placeholder(placeholder), current(text)
+FormField::FormField(Kind kind, const QString &configKey, const QString &label, QVariant initial, Options options)
+    : kind(kind), configKey(configKey), choices(std::move(options.choices)), activate(std::move(options.activate)),
+      minimum(options.minimum), maximum(options.maximum), suffix(std::move(options.suffix)), label(label),
+      placeholder(std::move(options.placeholder)), passwordLimit(options.passwordLimit), current(std::move(initial))
 {
+    if (!options.objectName.isEmpty()) setObjectName(options.objectName);
 }
 
-FormField::FormField(const QString &key, const QString &label, bool checked)
-    : key(key), label(label), current(checked)
+FormField FormField::text(const QString &configKey, const QString &label, const QString &initial, const QString &placeholder)
 {
+    return {Kind::Text, configKey, label, initial, {.placeholder = placeholder}};
 }
 
-FormField::FormField(const QString &key, const QString &label, QList<FormChoice> options)
-    : choices(std::move(options)), key(key), label(label), current(QString())
+FormField FormField::password(const QString &label, int limit)
 {
+    Q_ASSERT(limit > 0);
+    return {Kind::Password, {}, label, QString(), {.passwordLimit = limit}};
 }
 
-FormField::FormField(const QString &key, const QString &label, int initial, int minimum, int maximum, const QString &suffix)
-    : minimum(minimum), maximum(maximum), suffix(suffix), key(key), label(label), current(qBound(minimum, initial, maximum))
+FormField FormField::checkBox(const QString &configKey, const QString &label, bool checked)
 {
+    return {Kind::CheckBox, configKey, label, checked, {}};
+}
+
+FormField FormField::number(const QString &configKey, const QString &label, int initial, int minimum, int maximum, const QString &suffix)
+{
+    return {Kind::Number, configKey, label, qBound(minimum, initial, maximum),
+        {.minimum = minimum, .maximum = maximum, .suffix = suffix}};
+}
+
+FormField FormField::radio(const QString &configKey, const QString &label, QList<FormChoice> choices)
+{
+    return {Kind::Radio, configKey, label, QString(), {.choices = std::move(choices)}};
+}
+
+FormField FormField::dropdown(const QString &configKey, const QString &label)
+{
+    return {Kind::Dropdown, configKey, label, QString(), {}};
+}
+
+FormField FormField::button(const QString &objectName, const QString &label, std::function<void()> activate)
+{
+    return {Kind::Button, {}, label, QString(), {.activate = std::move(activate), .objectName = objectName}};
 }
 
 void FormField::setRange(int low, int high)
@@ -60,16 +85,15 @@ int FormField::choiceIndex(const QString &value) const
 
 void FormField::setOptions(QList<FormChoice> options, const QString &selected)
 {
-    dropdown = true;
+    Q_ASSERT(kind == Kind::Dropdown);
     choices = std::move(options);
     emit optionsChanged();
     setValue(choiceIndex(selected) >= 0 ? selected : QString());
 }
 
 PasswordFields::PasswordFields(const QString &key, const QString &label, const QString &repeatLabel, int minimum, int limit)
-    : password(key, label, QString()), repeat({}, repeatLabel, QString()), minimum(minimum)
+    : password(FormField::password(label, limit)), repeat(FormField::password(repeatLabel, limit)), minimum(minimum), loadKey(key)
 {
-    password.passwordLimit = repeat.passwordLimit = limit;
     QObject::connect(&password, &FormField::valueChanged, &repeat, [this] { repeat.setValue(QString()); });
 }
 
@@ -86,9 +110,9 @@ FormError PasswordFields::error() const
 
 void PasswordFields::load(MSettings &config)
 {
-    config.addFilter(password.key);
+    config.addFilter(loadKey);
     if (config.isSave()) return;
-    password.setValue(config.getString(password.key));
+    password.setValue(config.getString(loadKey));
     repeat.setValue(password.value());
 }
 
@@ -110,18 +134,45 @@ FormError FormPage::inputError() const
 const FormField *FormPage::missingChoice() const
 {
     for (const FormField *field : fields) {
-        if (field->enabled && !field->dropdown && !field->choices.isEmpty() && field->value().toString().isEmpty()) return field;
+        switch (field->kind) {
+        case FormField::Kind::Radio:
+            if (field->enabled && field->value().toString().isEmpty()) return field;
+            break;
+        case FormField::Kind::Dropdown:
+        case FormField::Kind::CheckBox:
+        case FormField::Kind::Number:
+        case FormField::Kind::Button:
+        case FormField::Kind::Text:
+        case FormField::Kind::Password:
+            break;
+        }
     }
     return nullptr;
 }
 
 void FormField::setValue(const QVariant &value)
 {
-    Q_ASSERT(value.metaType() == current.metaType());
     setConfigError(false);
     QVariant bounded = value;
-    if (passwordLimit) bounded = value.toString().left(passwordLimit);
-    if (isNumber()) bounded = qBound(minimum, value.toInt(), maximum);
+    switch (kind) {
+    case Kind::Number:
+        Q_ASSERT(value.metaType().id() == QMetaType::Int);
+        bounded = qBound(minimum, value.toInt(), maximum);
+        break;
+    case Kind::CheckBox:
+        Q_ASSERT(value.metaType().id() == QMetaType::Bool);
+        break;
+    case Kind::Password:
+        Q_ASSERT(value.metaType().id() == QMetaType::QString);
+        bounded = value.toString().left(passwordLimit);
+        break;
+    case Kind::Text:
+    case Kind::Radio:
+    case Kind::Dropdown:
+    case Kind::Button:
+        Q_ASSERT(value.metaType().id() == QMetaType::QString);
+        break;
+    }
     if (bounded != current) {
         current = bounded;
         emit valueChanged(current);
@@ -150,29 +201,33 @@ void FormPage::manageConfig(MSettings &config) const
 
 void FormField::manageConfig(MSettings &config)
 {
-    if (passwordLimit || key.isEmpty() || activate) return;
-    if (dropdown || !choices.isEmpty()) {
+    if (configKey.isEmpty()) return;
+    switch (kind) {
+    case Kind::Radio:
+    case Kind::Dropdown: {
         const QString selected = value().toString();
         if (config.isSave()) {
-            if (dropdown || !selected.isEmpty()) config.setString(key, selected);
-        } else if (config.contains(key)) {
-            const QString stored = config.getString(key);
+            if (kind == Kind::Dropdown || !selected.isEmpty()) config.setString(configKey, selected);
+        } else if (config.contains(configKey)) {
+            const QString stored = config.getString(configKey);
             const auto match = std::find_if(choices.cbegin(), choices.cend(), [&](const FormChoice &choice) {
                 return choice.enabled && stored.compare(choice.value, Qt::CaseInsensitive) == 0;
             });
             if (match == choices.cend()) {
-                if (!dropdown) setValue(QString());
+                if (kind == Kind::Radio) setValue(QString());
                 setConfigError(true);
                 config.markBadWidget(nullptr);
             } else {
                 setValue(match->value);
             }
         }
-    } else if (isNumber()) {
-        if (config.isSave()) config.setInteger(key, value().toInt());
+        break;
+    }
+    case Kind::Number:
+        if (config.isSave()) config.setInteger(configKey, value().toInt());
         else {
             MIni::ValState status;
-            const auto number = config.getInteger(key, value().toInt(), &status);
+            const auto number = config.getInteger(configKey, value().toInt(), &status);
             if (status != MIni::VAL_NOTFOUND) {
                 setValue(int(qBound(qint64(minimum), number, qint64(maximum))));
                 if (status != MIni::VAL_OK || number != value().toInt()) {
@@ -181,21 +236,29 @@ void FormField::manageConfig(MSettings &config)
                 }
             }
         }
-    } else if (isCheckBox()) {
+        break;
+    case Kind::CheckBox: {
         const bool checked = this->value().toBool();
-        if (config.isSave()) config.setBoolean(key, checked);
+        if (config.isSave()) config.setBoolean(configKey, checked);
         else {
             MIni::ValState status;
-            const bool value = config.getBoolean(key, checked, &status);
+            const bool value = config.getBoolean(configKey, checked, &status);
             if (status == MIni::VAL_OK) setValue(value);
         }
-    } else {
+        break;
+    }
+    case Kind::Text: {
         const QString text = value().toString();
-        if (config.isSave()) config.setString(key, text);
+        if (config.isSave()) config.setString(configKey, text);
         else {
-            const QString value = config.getString(key);
+            const QString value = config.getString(configKey);
             if (!value.isNull()) setValue(value);
         }
+        break;
+    }
+    case Kind::Button:
+    case Kind::Password:
+        Q_UNREACHABLE(); // These factories always leave configKey empty.
     }
 }
 

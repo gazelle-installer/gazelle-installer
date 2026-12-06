@@ -42,37 +42,38 @@
 #include "homeexcludes.h"
 
 using namespace Qt::Literals::StringLiterals;
+using ui::FormField;
 
 Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool oem, bool modeOOBE, bool pretend, QObject *parent)
     : QObject(parent), proc(mproc), core(mcore), gui(ui),
-    computerName(u"ComputerName"_s, QCoreApplication::translate("MeInstall", "Computer name:"), QString(),
-        QCoreApplication::translate("MInstall", "Enter computer name")),
-    domain(u"Domain"_s, QCoreApplication::translate("MeInstall", "Computer domain:"),
-        QCoreApplication::translate("MeInstall", "example.dom"), QCoreApplication::translate("MInstall", "Enter domain name")),
-    samba(u"Samba"_s, QCoreApplication::translate("MeInstall", "SaMBa Server for MS Networking"), true),
-    workgroup(u"Workgroup"_s, QCoreApplication::translate("MeInstall", "Workgroup:"),
-        QCoreApplication::translate("MeInstall", "Workgroup"), QCoreApplication::translate("MInstall", "Workgroup")),
-    locale(u"Locale"_s, QCoreApplication::translate("MeInstall", "Locale:"), QString()),
-    area({}, QCoreApplication::translate("MInstall", "Time Area:"), QString()),
-    zone(u"Timezone"_s, QCoreApplication::translate("MeInstall", "Timezone:"), QString()),
-    localClock(u"LocalClock"_s, QCoreApplication::translate("MeInstall", "System clock uses local time"), false),
-    clockHours(u"ClockHours"_s, QCoreApplication::translate("MeInstall", "Format:"),
-        {{u"24"_s, QCoreApplication::translate("MeInstall", "13:57")}, {u"12"_s, QCoreApplication::translate("MeInstall", "1:57 PM")}}),
-    serviceButton(u"pushServices"_s, QCoreApplication::translate("MeInstall", "View"), QString()),
-    oldHomeAction(u"OldHomeAction"_s, QCoreApplication::translate("MeInstall", "What would you like to do with the old directory?"),
+    computerName(FormField::text(u"ComputerName"_s, QCoreApplication::translate("MeInstall", "Computer name:"), QString(),
+        QCoreApplication::translate("MInstall", "Enter computer name"))),
+    domain(FormField::text(u"Domain"_s, QCoreApplication::translate("MeInstall", "Computer domain:"),
+        QCoreApplication::translate("MeInstall", "example.dom"), QCoreApplication::translate("MInstall", "Enter domain name"))),
+    samba(FormField::checkBox(u"Samba"_s, QCoreApplication::translate("MeInstall", "SaMBa Server for MS Networking"), true)),
+    workgroup(FormField::text(u"Workgroup"_s, QCoreApplication::translate("MeInstall", "Workgroup:"),
+        QCoreApplication::translate("MeInstall", "Workgroup"), QCoreApplication::translate("MInstall", "Workgroup"))),
+    locale(FormField::dropdown(u"Locale"_s, QCoreApplication::translate("MeInstall", "Locale:"))),
+    area(FormField::dropdown({}, QCoreApplication::translate("MInstall", "Time Area:"))),
+    zone(FormField::dropdown(u"Timezone"_s, QCoreApplication::translate("MeInstall", "Timezone:"))),
+    localClock(FormField::checkBox(u"LocalClock"_s, QCoreApplication::translate("MeInstall", "System clock uses local time"), false)),
+    clockHours(FormField::radio(u"ClockHours"_s, QCoreApplication::translate("MeInstall", "Format:"),
+        {{u"24"_s, QCoreApplication::translate("MeInstall", "13:57")}, {u"12"_s, QCoreApplication::translate("MeInstall", "1:57 PM")}})),
+    serviceButton(FormField::button(u"pushServices"_s, QCoreApplication::translate("MeInstall", "View"), [this] { emit servicesRequested(); })),
+    oldHomeAction(FormField::radio(u"OldHomeAction"_s, QCoreApplication::translate("MeInstall", "What would you like to do with the old directory?"),
         {{u"Use"_s, QCoreApplication::translate("MeInstall", "Re-use it for this installation")},
          {u"Save"_s, QCoreApplication::translate("MeInstall", "Rename it and create a new directory")},
-         {u"Delete"_s, QCoreApplication::translate("MeInstall", "Delete it and create a new directory")}}),
+         {u"Delete"_s, QCoreApplication::translate("MeInstall", "Delete it and create a new directory")}})),
     oem(oem), online(modeOOBE),
-    userName(u"Username"_s, QCoreApplication::translate("MeInstall", "Default user login name:"), QString(), QCoreApplication::translate("MeInstall", "username")),
+    userName(FormField::text(u"Username"_s, QCoreApplication::translate("MeInstall", "Default user login name:"), QString(), QCoreApplication::translate("MeInstall", "username"))),
     passUser(u"UserPass"_s, QCoreApplication::translate("MeInstall", "Default user password:"),
         QCoreApplication::translate("MeInstall", "Confirm user password:"), 0, 32767),
-    enableRoot(u"EnableRoot"_s, QCoreApplication::translate("MeInstall", "Root (administrator) Account"), false),
+    enableRoot(FormField::checkBox(u"EnableRoot"_s, QCoreApplication::translate("MeInstall", "Root (administrator) Account"), false)),
     passRoot(u"RootPass"_s, QCoreApplication::translate("MeInstall", "Root password:"),
         QCoreApplication::translate("MeInstall", "Confirm root password:"), 0, 32767),
-    autoLogin(u"Autologin"_s, QCoreApplication::translate("MeInstall", "Autologin"), false),
-    saveDesktop(u"SaveDesktop"_s, QCoreApplication::translate("MeInstall", "Save live desktop changes"), false),
-    copyLiveUsb(u"CopyLiveUsb"_s, QCoreApplication::translate("MeInstall", "Copy Live-usb-storage to installed system"), false)
+    autoLogin(FormField::checkBox(u"Autologin"_s, QCoreApplication::translate("MeInstall", "Autologin"), false)),
+    saveDesktop(FormField::checkBox(u"SaveDesktop"_s, QCoreApplication::translate("MeInstall", "Save live desktop changes"), false)),
+    copyLiveUsb(FormField::checkBox(u"CopyLiveUsb"_s, QCoreApplication::translate("MeInstall", "Copy Live-usb-storage to installed system"), false))
 {
     setupNetworkPage(appConf);
     setupServicesPage(appConf);
@@ -191,7 +192,7 @@ void Oobe::setupServicesPage(MIni &appConf) noexcept
             || QFile::exists("/lib/systemd/system/"_L1 + service + ".service"_L1)
             || QFile::exists("/etc/systemd/system/"_L1 + service + ".service"_L1);
         if (hasService) {
-            auto *field = new ui::FormField(service, service, appConf.getBoolean(service));
+            auto *field = new FormField(FormField::checkBox(service, service, appConf.getBoolean(service)));
             field->setParent(this);
             field->group = category;
             field->description = description;
@@ -210,14 +211,14 @@ void Oobe::beginServiceSelection()
 {
     serviceSelectionOnEntry.clear();
     for (const ui::FormField *field : services.fields) {
-        serviceSelectionOnEntry.insert(field->key, field->value().toBool());
+        serviceSelectionOnEntry.insert(field->configKey, field->value().toBool());
     }
 }
 
 void Oobe::cancelServiceSelection()
 {
     for (ui::FormField *field : services.fields) {
-        field->setValue(serviceSelectionOnEntry.value(field->key));
+        field->setValue(serviceSelectionOnEntry.value(field->configKey));
     }
 }
 
@@ -239,7 +240,6 @@ void Oobe::setupLocalizationPage()
     serviceButton.group = QCoreApplication::translate("MeInstall", "Service Settings (advanced)");
     serviceButton.description = QCoreApplication::translate("MeInstall", "Adjust which services should run at startup");
     serviceButton.functionKey = 2;
-    serviceButton.activate = [this] { emit servicesRequested(); };
     clockHours.setValue(u"24"_s);
     connect(&area, &ui::FormField::valueChanged, this, &Oobe::updateZones);
     connect(&locale, &ui::FormField::valueChanged, this, [this] {
@@ -513,7 +513,7 @@ void Oobe::process() const
         if (!online) sect.setRoot("/mnt/antiX");
 
         for (const ui::FormField *service : services.fields) {
-            core.setService(service->key, service->value().toBool());
+            core.setService(service->configKey, service->value().toBool());
         }
         if (haveSamba) {
             const bool enable = samba.value().toBool();

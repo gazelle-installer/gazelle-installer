@@ -31,18 +31,19 @@
 #include "wizardsteps.h"
 
 using namespace Qt::Literals::StringLiterals;
+using ui::FormField;
 
 SwapMan::SwapMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui, MIni &appConf, QObject *parent) noexcept
     : QObject(parent), proc(mproc), core(mcore), partman(pman), gui(ui),
-      swapFile(u"Install"_s, QCoreApplication::translate("MeInstall", "Create a swap file"), true),
-      path(u"File"_s, QCoreApplication::translate("MeInstall", "Location:"), u"/swap/swap"_s),
-      size(u"Size"_s, QCoreApplication::translate("MeInstall", "Size:"), 1, 1, 99, u" MB"_s),
-      reset({}, tr("Reset size"), QString()),
-      hibernate(u"Hibernation"_s, QCoreApplication::translate("MeInstall", "Enable hibernation support"), false),
-      zram({}, QCoreApplication::translate("MeInstall", "Enable zram swap"), false),
-      zramMode({}, tr("Zram size"), {{u"percent"_s, QCoreApplication::translate("MeInstall", "Allocate based on RAM:")}, {u"size"_s, QCoreApplication::translate("MeInstall", "Allocate fixed size:")}}),
-      percent({}, QCoreApplication::translate("MeInstall", "Recommended maximum: 100%"), 100, 1, 1000, u"%"_s),
-      fixedSize({}, tr("Fixed size"), 1, 1, 99, u" MB"_s),
+      swapFile(FormField::checkBox(u"Install"_s, QCoreApplication::translate("MeInstall", "Create a swap file"), true)),
+      path(FormField::text(u"File"_s, QCoreApplication::translate("MeInstall", "Location:"), u"/swap/swap"_s)),
+      size(FormField::number(u"Size"_s, QCoreApplication::translate("MeInstall", "Size:"), 1, 1, 99, u" MB"_s)),
+      reset(FormField::button({}, tr("Reset size"), [this] { sizeResetClicked(); })),
+      hibernate(FormField::checkBox(u"Hibernation"_s, QCoreApplication::translate("MeInstall", "Enable hibernation support"), false)),
+      zram(FormField::checkBox({}, QCoreApplication::translate("MeInstall", "Enable zram swap"), false)),
+      zramMode(FormField::radio({}, tr("Zram size"), {{u"percent"_s, QCoreApplication::translate("MeInstall", "Allocate based on RAM:")}, {u"size"_s, QCoreApplication::translate("MeInstall", "Allocate fixed size:")}})),
+      percent(FormField::number({}, QCoreApplication::translate("MeInstall", "Recommended maximum: 100%"), 100, 1, 1000, u"%"_s)),
+      fixedSize(FormField::number({}, tr("Fixed size"), 1, 1, 99, u" MB"_s)),
       page{tr("Swap"), {&swapFile, &path, &size, &reset, &hibernate, &zram, &zramMode, &percent, &fixedSize}}
 {
     appConf.setSection(u"Swap"_s);
@@ -59,7 +60,6 @@ SwapMan::SwapMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui,
         if (swapFile.value().toBool() && !size.maximum) return {&size, tr("No space available for a swap file."), {}};
         return {};
     };
-    reset.activate = [this] { sizeResetClicked(); };
     reset.shortcut = 'r';
     connect(&size, &ui::FormField::valueChanged, this, [this] { spinSizeChanged(size.value().toInt()); });
     connect(&hibernate, &ui::FormField::valueChanged, this, [this] { checkHibernationClicked(hibernate.value().toBool()); });

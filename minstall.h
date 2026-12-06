@@ -47,6 +47,7 @@ public:
     QString PROJECTURL;
     QString PROJECTVERSION;
 
+    const ui::FormPage *pageDefinition(int step) const;
     int showPage(int curr, int next) noexcept;
     void gotoPage(int next) noexcept;
     void pageDisplayed(int next) noexcept;
@@ -120,12 +121,12 @@ private:
         ui::TuiForm *tui = nullptr;
     };
     QMap<int, RegisteredForm> forms;
-    ui::FormField splashText{{}, {}, QString()};
-    ui::FormField termsText{{}, {}, QString()};
-    ui::FormField keyboardAction{{}, QCoreApplication::translate("MeInstall", "Change Keyboard Settings"), QString()};
-    ui::FormField tipText{{}, {}, QString()};
-    ui::FormField restart{QStringLiteral("Restart"), tr("Automatically restart when the installation is done"), false};
-    ui::FormField reminders{{}, {}, QString()};
+    ui::FormField splashText = ui::FormField::text({}, {});
+    ui::FormField termsText = ui::FormField::text({}, {});
+    ui::FormField keyboardAction = ui::FormField::button({}, QCoreApplication::translate("MeInstall", "Change Keyboard Settings"), [this] { runKeyboardSetup(); });
+    ui::FormField tipText = ui::FormField::text({}, {});
+    ui::FormField restart = ui::FormField::checkBox(QStringLiteral("Restart"), tr("Automatically restart when the installation is done"), false);
+    ui::FormField reminders = ui::FormField::text({}, {});
     ui::FormPage splashPage{}, termsPage{}, tipsPage{}, endPage{};
     void setupInstallerPages();
     void installForm(int step, RegisteredForm &form);

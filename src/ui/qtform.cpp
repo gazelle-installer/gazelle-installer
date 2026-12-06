@@ -76,19 +76,21 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
     }
     for (FormField *field : page.fields) {
         if (!field->visible) continue;
-        if (!field->dropdown && !field->choices.isEmpty()) {
+        QWidget *editor = nullptr;
+        switch (field->kind) {
+        case FormField::Kind::Radio:
             addChoices(field, rows);
             continue;
-        }
-        QWidget *editor;
-        if (field->activate) {
+        case FormField::Kind::Button: {
             auto *button = new ::QPushButton(field->label, group);
-            button->setObjectName(field->key);
+            button->setObjectName(field->objectName());
             connect(field, &FormField::labelChanged, button, &QPushButton::setText);
             connect(button, &::QPushButton::clicked, field, field->activate);
             rows->addRow(field->group, button);
             editor = button;
-        } else if (field->dropdown) {
+            break;
+        }
+        case FormField::Kind::Dropdown: {
             auto *combo = new ::QComboBox(group);
             bindComboBox(field, combo);
             auto *label = new ::QLabel(field->label, group);
@@ -98,7 +100,9 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
             highlight(field->hasConfigError());
             connect(field, &FormField::configErrorChanged, combo, highlight);
             editor = combo;
-        } else if (field->isNumber()) {
+            break;
+        }
+        case FormField::Kind::Number: {
             auto *spin = new QSpinBox(group);
             auto sync = [spin, field] {
                 const QSignalBlocker block(spin);
@@ -128,7 +132,9 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
             }
             rows->addRow(field->label, spin);
             editor = spin;
-        } else if (field->isCheckBox()) {
+            break;
+        }
+        case FormField::Kind::CheckBox: {
             auto *check = new ::QCheckBox(field->label, group);
             check->setChecked(field->value().toBool());
             connect(check, &::QCheckBox::toggled, field, &FormField::setValue);
@@ -137,9 +143,12 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
             });
             rows->addRow(check);
             editor = check;
-        } else {
+            break;
+        }
+        case FormField::Kind::Text:
+        case FormField::Kind::Password: {
             auto *edit = new ::QLineEdit(field->value().toString(), group);
-            if (field->passwordLimit) {
+            if (field->kind == FormField::Kind::Password) {
                 edit->setMaxLength(field->passwordLimit);
                 edit->setEchoMode(::QLineEdit::Password);
             }
@@ -151,18 +160,20 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
             });
             rows->addRow(field->label, edit);
             editor = edit;
+            break;
+        }
         }
         editor->setEnabled(field->enabled);
         editor->setToolTip(field->description);
         connect(field, &FormField::descriptionChanged, editor, &QWidget::setToolTip);
         if (auto *label = qobject_cast<::QLabel *>(rows->labelForField(editor))) {
-            if (!field->activate) connect(field, &FormField::labelChanged, label, &::QLabel::setText);
+            if (field->kind != FormField::Kind::Button) connect(field, &FormField::labelChanged, label, &::QLabel::setText);
             label->setToolTip(field->description);
             connect(field, &FormField::descriptionChanged, label, &QWidget::setToolTip);
             label->setEnabled(field->enabled);
             connect(field, &FormField::enabledChanged, label, &QWidget::setEnabled);
         }
-        if (field->isNumber()) {
+        if (field->kind == FormField::Kind::Number) {
             auto highlight = [editor](bool invalid) { editor->setStyleSheet(invalid ? MSettings::badWidgetStyle() : QString()); };
             highlight(field->hasConfigError());
             connect(field, &FormField::configErrorChanged, editor, highlight);

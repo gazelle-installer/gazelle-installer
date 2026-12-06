@@ -1,14 +1,23 @@
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
 #include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSpinBox>
 #include <QTemporaryDir>
+#include <QTextBrowser>
+#include <QTreeWidget>
 #include <cstdio>
 
 #include "minstall.h"
 #include "msettings.h"
 #include "ui/context.h"
+#include "ui/qtform.h"
 #include <ncurses.h>
 
 using Wizard::Step;
@@ -42,6 +51,95 @@ static void checkPageTitles(QStackedWidget *stack)
         if (!box || box->title() != it.value())
             qFatal("%s should display '%s'", qPrintable(page->objectName()), qPrintable(it.value()));
     }
+}
+
+static bool matchesKind(const ui::FormField &field, QWidget *editor, bool checkList)
+{
+    using Kind = ui::FormField::Kind;
+    switch (field.kind) {
+    case Kind::Text:
+    case Kind::Password: {
+        const auto *edit = qobject_cast<QLineEdit *>(editor);
+        return edit && edit->echoMode() == (field.kind == Kind::Password ? QLineEdit::Password : QLineEdit::Normal);
+    }
+    case Kind::Number:
+        return qobject_cast<QSpinBox *>(editor);
+    case Kind::CheckBox:
+        if (checkList) return qobject_cast<QTreeWidget *>(editor);
+        return qobject_cast<QCheckBox *>(editor);
+    case Kind::Radio:
+        return qobject_cast<QRadioButton *>(editor);
+    case Kind::Dropdown:
+        return qobject_cast<QComboBox *>(editor);
+    case Kind::Button:
+        return qobject_cast<QPushButton *>(editor) && editor->objectName() == field.objectName();
+    }
+    Q_UNREACHABLE();
+}
+
+static void checkPageEditors(const MInstall &window, QStackedWidget *stack)
+{
+    for (int step = 0; step < stack->count(); ++step) {
+        const auto *page = window.pageDefinition(step);
+        if (!page) qFatal("Missing page definition at step %d", step);
+        if (step == Step::PARTITIONS && page->fields.isEmpty()) continue; // Custom editor.
+        auto *form = dynamic_cast<ui::QtForm *>(stack->widget(step));
+        if (!form) qFatal("Missing Qt form at step %d", step);
+        for (const auto *field : page->fields) {
+            QWidget *editor = form->editorFor(field);
+            if (field->visible ? !matchesKind(*field, editor, !page->checkListColumns.isEmpty()) : editor != nullptr)
+                qFatal("Unexpected editor for '%s' on '%s'", qPrintable(field->label), qPrintable(page->title));
+        }
+        if (page->document) {
+            QWidget *editor = form->editorFor(page->document);
+            if (page->banner ? !qobject_cast<QLabel *>(editor) : !qobject_cast<QTextBrowser *>(editor))
+                qFatal("Unexpected document widget on '%s'", qPrintable(page->title));
+        }
+    }
+}
+
+static void checkFieldConfig()
+{
+    using ui::FormField;
+    auto text = FormField::text("Text", {}, "literal");
+    auto check = FormField::checkBox("Check", {}, true);
+    auto number = FormField::number("Number", {}, 4, 1, 8, {});
+    auto radio = FormField::radio("Radio", {}, {{"one", "One"}});
+    auto dropdown = FormField::dropdown("Dropdown", {});
+    auto button = FormField::button("pushAction", {}, [] {});
+    ui::PasswordFields pair("UserPass", {}, {}, 0, 16);
+    radio.setValue(QStringLiteral("one"));
+    dropdown.setOptions({{"two", "Two"}}, "two");
+    pair.password.setValue(QStringLiteral("fixture"));
+    ui::FormPage page{{}, {&text, &check, &number, &radio, &dropdown, &button, &pair.password, &pair.repeat}};
+    page.passwords = {&pair};
+    const QString file = QStringLiteral("fields.conf");
+    {
+        MSettings config(file, true);
+        page.manageConfig(config);
+        if (config.getKeys().size() != 5 || config.contains("pushAction") || config.contains("UserPass"))
+            qFatal("Unexpected saved field keys");
+    }
+    text.setValue(QString());
+    check.setValue(false);
+    number.setValue(1);
+    radio.setValue(QString());
+    dropdown.setValue(QString());
+    {
+        MSettings config(file, false);
+        page.manageConfig(config);
+        if (!config.good || text.value().toString() != "literal" || !check.value().toBool() || number.value().toInt() != 4
+            || radio.value().toString() != "one" || dropdown.value().toString() != "two" || !pair.password.value().toString().isEmpty())
+            qFatal("Field config round trip failed");
+    }
+    writeFixture(file, "Number=12\nRadio=unknown\nDropdown=unknown\nUserPass=legacy\n");
+    MSettings config(file, false);
+    page.manageConfig(config);
+    if (config.good || !number.hasConfigError() || number.value().toInt() != 8
+        || !radio.hasConfigError() || !radio.value().toString().isEmpty()
+        || !dropdown.hasConfigError() || dropdown.value().toString() != "two"
+        || pair.password.value().toString() != "legacy" || pair.repeat.value() != pair.password.value())
+        qFatal("Invalid config handling or load-only password changed");
 }
 
 int main(int argc, char **argv)
@@ -96,7 +194,11 @@ int main(int argc, char **argv)
                 qFatal("Expected %s at stack position %d", qPrintable(name), i);
         }
 
-        if (!tui && mode == "regular") checkPageTitles(stack);
+        if (!tui && mode == "regular") {
+            checkPageTitles(stack);
+            checkPageEditors(window, stack);
+            checkFieldConfig();
+        }
 
         auto expect = [&](Step step) {
             if (stack->currentIndex() != step || window.getCurrentPage() != step)

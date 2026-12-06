@@ -31,27 +31,25 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
     int line = 0;
     for (FormField *field : page.fields) {
         if (!field->visible) continue;
-        if (!field->dropdown && !field->choices.isEmpty()) {
+        const bool startsGroup = !field->group.isEmpty() && (rows.isEmpty() || field->group != rows.last().field->group);
+        Row row{field, line + (startsGroup ? 1 : 0), startsGroup};
+        switch (field->kind) {
+        case FormField::Kind::Radio:
             ++line; // Leave room for the question above the first option.
             for (int i = 0; i < field->choices.size(); ++i) {
-                Row row{field, line++, i == 0};
-                row.choice = i;
-                row.radio = new qtui::TRadioButton();
-                row.radio->setParent(this);
-                row.radio->setEnabled(field->enabled);
-                row.radio->show();
-                connect(row.radio, &qtui::TRadioButton::clicked, field, [field, i] {
+                Row option{field, line++, i == 0};
+                option.choice = i;
+                option.radio = new qtui::TRadioButton();
+                option.radio->setParent(this);
+                option.radio->setEnabled(field->enabled);
+                option.radio->show();
+                connect(option.radio, &qtui::TRadioButton::clicked, field, [field, i] {
                     field->setValue(field->choices.at(i).value);
                 });
-                rows.append(row);
+                rows.append(option);
             }
             continue;
-        }
-        const bool startsGroup = !field->group.isEmpty() && (rows.isEmpty() || field->group != rows.last().field->group);
-        if (startsGroup) ++line;
-        Row row{field, line, startsGroup};
-        line += page.checkListColumns.isEmpty() ? 2 : 1;
-        if (field->activate) {
+        case FormField::Kind::Button: {
             const QString shortcut = field->functionKey ? QStringLiteral(" (F%1)").arg(field->functionKey) : QString();
             row.button = new qtui::TPushButton(field->label + shortcut);
             connect(field, &FormField::labelChanged, row.button, [button = row.button, shortcut](const QString &label) {
@@ -60,12 +58,15 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
             row.button->setParent(this);
             row.button->show();
             connect(row.button, &qtui::TPushButton::clicked, field, field->activate);
-        } else if (field->dropdown) {
+            break;
+        }
+        case FormField::Kind::Dropdown:
             row.combo = new qtui::TComboBox();
             row.combo->setParent(this);
             bindComboBox(field, row.combo);
             row.combo->show();
-        } else if (field->isCheckBox()) {
+            break;
+        case FormField::Kind::CheckBox: {
             auto *check = new qtui::TCheckBox(field->label);
             check->setParent(this);
             check->setChecked(field->value().toBool());
@@ -76,16 +77,20 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
             check->setEnabled(field->enabled);
             check->show();
             row.check = check;
-        } else {
+            break;
+        }
+        case FormField::Kind::Number:
+        case FormField::Kind::Password:
+        case FormField::Kind::Text: {
             auto *edit = new qtui::TLineEdit(field->value().toString());
             edit->setParent(this);
-            if (field->passwordLimit) {
+            if (field->kind == FormField::Kind::Password) {
                 edit->setEchoMode(qtui::TLineEdit::Password);
                 edit->setMaxLength(field->passwordLimit);
             }
             edit->setPlaceholderText(field->placeholder);
             connect(edit, &qtui::TLineEdit::textEdited, field, [field](const QString &text) {
-                if (!field->isNumber()) { field->setValue(text); return; }
+                if (field->kind != FormField::Kind::Number) { field->setValue(text); return; }
                 bool ok = false;
                 const int number = text.toInt(&ok);
                 if (ok && number >= field->minimum && number <= field->maximum) field->setValue(number);
@@ -97,7 +102,10 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
             connect(field, &FormField::enabledChanged, edit, &qtui::TLineEdit::setEnabled);
             edit->show();
             row.edit = edit;
+            break;
         }
+        }
+        line = row.line + (page.checkListColumns.isEmpty() ? 2 : 1);
         rows.append(row);
     }
     moveFocus(1);
@@ -152,7 +160,7 @@ void TuiForm::render()
             row.edit->setWidth(qBound(1, COLS - column - 3, 30));
             row.edit->setFocus(i == focused);
             row.edit->render();
-            if (row.field->isNumber() && !row.field->suffix.isEmpty() && column + 32 < COLS)
+            if (row.field->kind == FormField::Kind::Number && !row.field->suffix.isEmpty() && column + 32 < COLS)
                 mvaddstr(y, column + 32, row.field->suffix.toUtf8().constData());
         } else if (row.combo) {
             mvaddstr(y, 2, row.field->label.left(column - 3).toUtf8().constData());
@@ -191,7 +199,7 @@ void TuiForm::render()
         const int errorRow = rows.isEmpty() ? firstRow : firstRow + rows.last().line - scroll + 2;
         mvaddstr(qMin(LINES - 2, errorRow), 2, message.toUtf8().constData());
     } else if ((!terminalHint.isEmpty() || focused >= 0) && LINES - 2 >= firstRow && COLS > 3) {
-        const QString hint = focused >= 0 && rows[focused].field->isNumber() && !rows[focused].field->description.isEmpty()
+        const QString hint = focused >= 0 && rows[focused].field->kind == FormField::Kind::Number && !rows[focused].field->description.isEmpty()
             ? rows[focused].field->description.simplified()
             : terminalHint.isEmpty()
             ? QCoreApplication::translate("TuiForm", "TAB to switch fields, SPACE to toggle, ENTER to continue") : terminalHint;
@@ -231,7 +239,7 @@ bool TuiForm::editingText() const
 FormError TuiForm::inputError() const
 {
     for (const Row &row : rows) {
-        if (!row.edit || !row.enabled() || !row.field->isNumber()) continue;
+        if (!row.edit || !row.enabled() || row.field->kind != FormField::Kind::Number) continue;
         bool ok = false;
         const int n = row.edit->text().toInt(&ok);
         if (!ok || n < row.field->minimum || n > row.field->maximum)
@@ -247,7 +255,7 @@ void TuiForm::leave()
     documentOffset = 0;
     if (popupOpen()) rows[focused].combo->hidePopup();
     for (const Row &row : rows) {
-        if (row.edit && row.field->isNumber()) row.edit->setText(row.field->value().toString());
+        if (row.edit && row.field->kind == FormField::Kind::Number) row.edit->setText(row.field->value().toString());
     }
 }
 
