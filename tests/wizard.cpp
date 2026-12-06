@@ -8,6 +8,7 @@
 #include <QStackedWidget>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScopedValueRollback>
@@ -800,6 +801,51 @@ static void checkTerminalProgress(MInstall &window, TuiShell &shell, int fd)
     if (shell.run() != 0 || confirmations != 1 || window.getCurrentPage() != Step::END) qFatal("Terminal install did not finish");
 }
 
+static void checkTerminalStartup(MIni &defaults, const QCommandLineParser &parser, int fd)
+{
+    // All pages exist when the storage scan starts. Fail that command inside startup's
+    // normal exception handler, without depending on which live media is mounted.
+    writeFixture("dmsetup", "#!/bin/sh\nif [ -f pause-scan ]; then exec /bin/sleep 10; fi\nexit 1\n");
+    if (!QFile::setPermissions("dmsetup", QFileDevice::ReadOwner | QFileDevice::ExeOwner))
+        qFatal("Could not make the startup fixture executable");
+    writeFixture("bad-startup.conf", "[Storage]\nTarget=invalid\n");
+
+    for (bool closeDuringScan : {false, true}) {
+        if (closeDuringScan) writeFixture("pause-scan", {});
+        MInstall window(defaults, parser, "bad-startup.conf");
+        auto *proc = window.findChild<MProcess *>();
+        auto *stack = window.findChild<QStackedWidget *>("widgetStack");
+        auto *log = window.findChild<QListWidget *>("listLog");
+        std::optional<MProcess::Section> failure;
+        QObject lifetime;
+        int dialogs = 0;
+        bool scanned = false;
+        QObject::connect(stack, &QStackedWidget::currentChanged, &lifetime, [](int page) {
+            if (page != Step::SPLASH) qFatal("Startup failure or close left Splash");
+        });
+        QObject::connect(proc, &QProcess::started, &lifetime, [&] {
+            if (scanned || proc->program() != "dmsetup") return;
+            scanned = true;
+            if (closeDuringScan) sendTerminalKey(fd, 3);
+            else failure.emplace(*proc, "The installation media is corrupt.");
+        });
+        QObject::connect(ui::Context::instance(), &ui::Context::terminalModalChanged, &lifetime, [&](bool active) {
+            if (!active) return;
+            ++dialogs;
+            sendTerminalKey(fd, '\n');
+        });
+        QTimer::singleShot(3000, &lifetime, [] { qFatal("Terminal startup did not exit"); });
+        const int result = window.run();
+        const int failures = log->findItems("FAILED START - The installation media is corrupt.", Qt::MatchExactly).size();
+        if (!scanned || result != (closeDuringScan ? EXIT_SUCCESS : EXIT_FAILURE)
+            || dialogs != (closeDuringScan ? 0 : 1) || failures != (closeDuringScan ? 0 : 1)
+            || window.getCurrentPage() != Step::SPLASH)
+            qFatal("Incorrect terminal startup failure or close handling");
+        QFile::remove("pause-scan");
+    }
+    QFile::remove("dmsetup");
+}
+
 static void checkTerminalClose(MIni &defaults, const QCommandLineParser &parser, const QString &config,
                                const QString &mode, int fd)
 {
@@ -1003,6 +1049,7 @@ int main(int argc, char **argv)
     }
     if (screen) {
         MIni defaults({}, MIni::ReadOnly);
+        if (mode == "regular") checkTerminalStartup(defaults, parser, keys[1]);
         checkTerminalClose(defaults, parser, temp.filePath("settings.conf"), mode, keys[1]);
         endwin();
         delscreen(screen);

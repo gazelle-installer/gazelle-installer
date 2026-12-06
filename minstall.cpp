@@ -106,18 +106,28 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
             if (!pretend) disableAutoMount(u"/run"_s);
             if (closeAccepted) return;
             startup();
-            phase = PH_READY;
+            if (!closeAccepted) phase = PH_READY;
         } catch (const char *msg) {
             delete checkmd5;
             checkmd5 = nullptr;
             proc.unhalt();
+            const bool closeNow = !msg || !*msg;
+            if (closeAccepted || (closeNow && shell->graphical())) {
+                if (shell->graphical()) abortEndUI(true);
+                return;
+            }
+
+            const char *reason = closeNow ? QT_TR_NOOP("The installer could not start.") : msg;
+            proc.log("FAILED START - "_L1 + reason, MProcess::LOG_FAIL);
+            // Startup diagnostics are catalogued by the component that raised them.
+            QString detail = closeNow ? tr(reason) : CheckMD5::tr(reason);
+            if (!closeNow && detail == QLatin1StringView(reason)) detail = Base::tr(reason);
             if (shell->graphical()) {
-                const bool closeNow = !msg || !*msg;
-                if (!closeNow) {
-                    proc.log("FAILED START - "_L1 + msg, MProcess::LOG_FAIL);
-                    splashText.setValue(tr(msg));
-                }
-                abortEndUI(closeNow);
+                splashText.setValue(detail);
+                abortEndUI(false);
+            } else {
+                ui::QMessageBox::critical(shell->dialogParent(), tr("Error"), detail);
+                shell->exitWizard(EXIT_FAILURE);
             }
         }
     });
@@ -385,7 +395,9 @@ void MInstall::startup()
     crypto = new Crypto(proc, this);
     if (!modeOOBE) {
         // Check for a bad combination, like 32-bit ISO and 64-bit UEFI.
-        if (core.detectEFI(true)==64 && core.detectArch()=="i686"_L1) {
+        const bool firmwareMismatch = core.detectEFI(true)==64 && core.detectArch()=="i686"_L1;
+        if (closeAccepted) return;
+        if (firmwareMismatch) {
             if (!shell->confirmFirmwareMismatch()) {
                 shell->exitWizard(EXIT_FAILURE);
                 return;
@@ -417,6 +429,7 @@ void MInstall::startup()
 
         partman = new PartMan(proc, core, *shell, *crypto, appConf, appArgs, this);
         base = new Base(proc, core, *partman, appConf, appArgs);
+        if (closeAccepted) return;
         bootman = new BootMan(proc, core, *partman, *shell, appConf, appArgs, this);
         swapman = new SwapMan(proc, core, *partman, *shell, appConf, this);
         autopart = new AutoPart(proc, core, partman, *shell, appConf, this);
@@ -429,9 +442,11 @@ void MInstall::startup()
         });
     }
 
+    if (closeAccepted) return;
     setupkeyboardbutton();
 
     oobe = new Oobe(proc, core, *shell, appConf, oem, modeOOBE, pretend, this);
+    if (closeAccepted) return;
     connect(oobe, &Oobe::servicesRequested, this, [this] { switchPage(Step::SERVICES, Navigation::Direct); });
     registerPages();
 
@@ -439,13 +454,17 @@ void MInstall::startup()
     else {
         // Build disk widgets
         partman->scan();
+        if (closeAccepted) return;
         autopart->scan();
+        if (closeAccepted) return;
         replacer->scan(false);
+        if (closeAccepted) return;
         autopart->selectDefaultMode(replacer->available());
         // Override with whatever is in the config.
         loadConfig(1);
     }
 
+    if (closeAccepted) return;
     // Wait for any outstanding MD5 checks to finish.
     if (checkmd5) {
         checkmd5->wait(); // On error this throws an exception.
@@ -453,6 +472,7 @@ void MInstall::startup()
         checkmd5 = nullptr;
     }
 
+    if (closeAccepted) return;
     int firstPage = Step::TERMS;
     if (pretend && appArgs.isSet(u"test-page"_s)) {
         const int requested = Wizard::pageNames().indexOf(appArgs.value(u"test-page"_s).toLower());
