@@ -20,6 +20,7 @@
 #include <QDialog>
 #include <QCoreApplication>
 #include <memory>
+#include <optional>
 #include "mprocess.h"
 #include "core.h"
 #include "partman.h"
@@ -52,7 +53,6 @@ public:
     QString PROJECTVERSION;
 
     const ui::FormPage *pageDefinition(int step) const;
-    int showPage(int curr, int next) noexcept;
     void gotoPage(int next) noexcept;
     int getCurrentPage() const noexcept { return currentPageIndex; }
     bool canGoBack() const noexcept;
@@ -104,10 +104,15 @@ private:
     class BootMan *bootman = nullptr;
     class SwapMan *swapman = nullptr;
 
+    friend class WizardRouteTest;
     struct RegisteredForm {
         const ui::FormPage *page;
+        std::function<bool()> isActive{};
+        std::function<bool()> allowBack{};
+        std::optional<Wizard::Step> returnTo{}; // Explicit detour, outside the linear sequence.
         std::function<void()> onEnter{};
-        std::function<int(int)> onLeave{};
+        std::function<bool()> beforeNext{};
+        std::function<void()> onBack{};
         std::function<void()> onShown{};
         std::function<QWidget *(QWidget *)> createQt{};
         std::function<ui::TuiForm *()> createTui{};
@@ -120,6 +125,10 @@ private:
     ui::FormField restart = ui::FormField::checkBox(QStringLiteral("Restart"), tr("Automatically restart when the installation is done"), false);
     ui::FormField reminders = ui::FormField::text({}, {});
     ui::FormPage splashPage{}, termsPage{}, tipsPage{}, endPage{};
+    enum class Navigation { Linear, Direct };
+    int adjacentPage(int curr, int direction) const noexcept;
+    int showPage(int curr, int next, Navigation navigation = Navigation::Linear) noexcept;
+    void switchPage(int next, Navigation navigation) noexcept;
     void setupInstallerPages();
     void installForm(int step, RegisteredForm &form);
     bool preserveHome();

@@ -92,9 +92,9 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     connect(shell.get(), &WizardShell::abortRequested, this, [this] { abortUI(true, false); });
     connect(shell.get(), &WizardShell::progressChanged, this, &MInstall::progressUpdate);
     setupInstallerPages();
-    forms.insert(Step::SPLASH, {.page = &splashPage});
+    forms.insert(Step::SPLASH, {.page = &splashPage, .allowBack = [] { return false; }});
     installForm(Step::SPLASH, forms[Step::SPLASH]);
-    gotoPage(Step::SPLASH);
+    switchPage(Step::SPLASH, Navigation::Direct);
 
     autoMountEnabled = true; // disable auto mount by force
     if (!pretend) setupAutoMount(false);
@@ -121,22 +121,7 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
 
 bool MInstall::canGoBack() const noexcept
 {
-    // Can't go back from SPLASH page
-    if (currentPageIndex == Step::SPLASH || currentPageIndex == Step::END || currentPageIndex == Step::TIPS) {
-        return false;
-    }
-
-    // Can't go back once installation starts
-    if (currentPageIndex == Step::BOOT) {
-        return false;
-    }
-
-    // Can't go back from SWAP unless in advanced mode
-    if (currentPageIndex == Step::SWAP && !advanced) {
-        return false;
-    }
-
-    return true;
+    return adjacentPage(currentPageIndex, -1) != currentPageIndex;
 }
 
 bool MInstall::canGoNext() const noexcept
@@ -258,33 +243,32 @@ void MInstall::registerPages()
 {
     // Storage modules do not run in OOBE. Reserve their positions for wizard navigation.
     static const ui::FormPage unused{};
+    const auto installing = [this] { return !modeOOBE; };
+    const auto customLayout = [this] { return autopart && !autopart->entireDrive() && !autopart->replacing(); };
+    const auto configureSystem = [this] { return !oem; };
+    const auto configureUser = [this] { return !oem && !oobe->haveSnapshotUserAccounts; };
+    const auto noBack = [] { return false; };
     forms.insert(QMap<int, RegisteredForm>{
-        {Step::SWAP, {
-            .page = swapman ? &swapman->swapPage() : &unused,
-            .onLeave = [this](int next) -> int { return next > Step::SWAP ? (oem ? Step::TIPS : Step::NETWORK) : next; }
-        }},
+        {Step::TERMS, {.page = &termsPage}},
         {Step::INSTALLATION, {
             .page = autopart ? &autopart->installationPage() : &unused,
-            .onLeave = [this](int next) -> int {
-                if (next < Step::INSTALLATION) return next;
-                if (autopart->replacing()) return Step::REPLACE;
-                if (!autopart->entireDrive()) return Step::PARTITIONS;
-                if (!autopart->validate(automatic, PROJECTNAME)) return Step::INSTALLATION;
-                return autopart->encrypted() ? Step::ENCRYPTION : Step::CONFIRM;
-            }
+            .isActive = installing,
+            .beforeNext = [this] { return !autopart->entireDrive() || autopart->validate(automatic, PROJECTNAME); }
+        }},
+        {Step::REPLACE, {
+            .page = replacer ? &replacer->replacePage() : &unused,
+            .isActive = [this] { return autopart && autopart->replacing(); },
+            .beforeNext = [this] { return replacer->preparePartMan() && preserveHome(); },
+            .onBack = [this] { replacer->clean(); },
+            .onShown = [this] { if (replacer) replacer->enterPage(); }
         }},
         {Step::PARTITIONS, {
             .page = partman ? &partman->partitionPage() : &unused,
-            .onLeave = [this](int next) -> int {
-                if (next < Step::PARTITIONS) return Step::INSTALLATION;
-                if (!partman->validate(automatic) || !preserveHome()) {
-                    shell->focusPage(Step::PARTITIONS);
-                    return Step::PARTITIONS;
-                }
-                for (PartMan::Iterator it(*partman); *it; it.next()) {
-                    if ((*it)->willEncrypt()) return Step::ENCRYPTION;
-                }
-                return Step::CONFIRM;
+            .isActive = customLayout,
+            .beforeNext = [this] {
+                if (partman->validate(automatic) && preserveHome()) return true;
+                shell->focusPage(Step::PARTITIONS);
+                return false;
             },
             .createQt = [this](QWidget *parent) { return partman->createPartitionEditor(parent); },
             .createTui = [this] {
@@ -293,98 +277,71 @@ void MInstall::registerPages()
                 return editor;
             }
         }},
-        {Step::REPLACE, {
-            .page = replacer ? &replacer->replacePage() : &unused,
-            .onLeave = [this](int next) -> int {
-                if (next < Step::REPLACE) {
-                    replacer->clean();
-                    return Step::INSTALLATION;
+        {Step::ENCRYPTION, {
+            .page = &crypto->encryptionPage(),
+            .isActive = [this] {
+                if (!autopart || autopart->replacing()) return false;
+                if (autopart->entireDrive()) return autopart->encrypted();
+                for (PartMan::Iterator it(*partman); *it; it.next()) {
+                    if ((*it)->willEncrypt()) return true;
                 }
-                if (!replacer->preparePartMan() || !preserveHome()) return Step::REPLACE;
-                return Step::CONFIRM;
-            },
-            .onShown = [this] { if (replacer) replacer->enterPage(); }
+                return false;
+            }
         }},
         {Step::CONFIRM, {
             .page = partman ? &partman->confirmationPage() : &unused,
-            .onLeave = [this](int next) -> int {
-                if (next < Step::CONFIRM) {
-                    if (autopart->entireDrive()) return Step::INSTALLATION;
-                    return autopart->replacing() ? Step::REPLACE : Step::PARTITIONS;
-                }
-                if (!partman || partman->plan.rowCount() == 0) return Step::CONFIRM;
+            .isActive = installing,
+            .beforeNext = [this, customLayout] {
+                if (!partman->plan.rowCount()) return false;
                 if (autopart->entireDrive() && !autopart->buildLayout()) {
                     ui::QMessageBox::critical(this, tr("Error"), tr("Cannot find selected drive."));
-                    return Step::CONFIRM;
+                    return false;
                 }
-                const bool customLayout = !autopart->entireDrive() && !autopart->replacing();
-                if (customLayout) advanced = true;
+                const bool custom = customLayout();
+                if (custom) advanced = true;
                 bootman->buildBootLists();
-                swapman->setupDefaults(customLayout);
+                swapman->setupDefaults(custom);
                 loadConfig(2);
                 if (bootman->bootPage().validate(ui::Stage::Live).field || MSettings::isBadWidget(shell->pageWidget(Step::BOOT))) advanced = true;
-                return advanced || !shell->graphical() ? Step::BOOT : Step::SWAP;
+                return true;
             }
         }},
-        {Step::BOOT, {.page = bootman ? &bootman->bootPage() : &unused}},
-        {Step::TERMS, {.page = &termsPage, .onLeave = [this](int next) -> int {
-            return modeOOBE && next > Step::TERMS ? Step::NETWORK : next;
-        }}},
-        {Step::TIPS, {.page = &tipsPage, .onLeave = [this](int next) -> int {
-            if (next > Step::TIPS && phase != PH_FINISHED) return Step::TIPS;
-            if (next < Step::TIPS) {
-                if (oem) return Step::SWAP;
-                if (!haveOldHome) return oobe->haveSnapshotUserAccounts ? Step::LOCALIZATION : Step::USER;
-            }
-            return next;
-        }}},
-        {Step::END, {.page = &endPage}},
-        {Step::ENCRYPTION, {
-            .page = &crypto->encryptionPage(),
-            .onLeave = [this](int next) -> int {
-                if (next < Step::ENCRYPTION) return autopart && autopart->entireDrive() ? Step::INSTALLATION : Step::PARTITIONS;
-                return next;
-            }
+        {Step::BOOT, {
+            .page = bootman ? &bootman->bootPage() : &unused,
+            .isActive = [this] { return !modeOOBE && (advanced || !shell->graphical()); },
+            .allowBack = noBack
+        }},
+        {Step::SWAP, {
+            .page = swapman ? &swapman->swapPage() : &unused,
+            .isActive = installing,
+            .allowBack = [this] { return advanced; }
         }},
         {Step::SERVICES, {
             .page = &oobe->servicesPage(),
+            .returnTo = Step::LOCALIZATION,
             .onEnter = [this] { oobe->beginServiceSelection(); },
-            .onLeave = [this](int next) {
-                if (next < Step::SERVICES) oobe->cancelServiceSelection();
-                return Step::LOCALIZATION;
-            }
+            .onBack = [this] { oobe->cancelServiceSelection(); }
         }},
-        {Step::NETWORK, {
-            .page = &oobe->networkPage(),
-            .onLeave = [this](int next) -> int {
-                if (next < Step::NETWORK) return modeOOBE ? Step::TERMS : Step::SWAP;
-                return next;
-            }
-        }},
-        {Step::LOCALIZATION, {
-            .page = &oobe->localizationPage(),
-            .onLeave = [this](int next) -> int {
-                if (next > Step::LOCALIZATION && oobe->haveSnapshotUserAccounts) return Step::TIPS;
-                return next;
-            }
-        }},
+        {Step::NETWORK, {.page = &oobe->networkPage(), .isActive = configureSystem}},
+        {Step::LOCALIZATION, {.page = &oobe->localizationPage(), .isActive = configureSystem}},
         {Step::USER, {
             .page = &oobe->userPage(),
-            .onLeave = [this](int next) -> int {
-                if (next > Step::USER) {
-                    haveOldHome = base && base->homes.contains(oobe->username());
-                    if (!haveOldHome) return Step::TIPS;
-                }
-                return next;
+            .isActive = configureUser,
+            .beforeNext = [this] {
+                haveOldHome = base && base->homes.contains(oobe->username());
+                return true;
             }
         }},
         {Step::OLDHOME, {
             .page = &oobe->oldHomePage(),
-            .onLeave = [this](int next) -> int {
-                if (next < Step::OLDHOME && oobe->haveSnapshotUserAccounts) return Step::LOCALIZATION;
-                return next;
-            }
-        }}
+            .isActive = [this, configureUser] { return configureUser() && haveOldHome; }
+        }},
+        {Step::TIPS, {
+            .page = &tipsPage,
+            .allowBack = [this] { return shell->graphical() && phase < PH_CONFIGURING; },
+            .beforeNext = [this] { return phase == PH_FINISHED; }
+        }},
+        {Step::END, {.page = &endPage, .allowBack = noBack}}
     });
     for (auto it = forms.begin(); it != forms.end(); ++it) {
         if (it.key() != Step::SPLASH) installForm(it.key(), it.value());
@@ -456,7 +413,7 @@ void MInstall::startup()
     setupkeyboardbutton();
 
     oobe = new Oobe(proc, core, *shell, appConf, oem, modeOOBE, pretend, this);
-    connect(oobe, &Oobe::servicesRequested, this, [this] { gotoPage(Step::SERVICES); });
+    connect(oobe, &Oobe::servicesRequested, this, [this] { switchPage(Step::SERVICES, Navigation::Direct); });
     registerPages();
 
     if (modeOOBE) loadConfig(2);
@@ -489,7 +446,7 @@ void MInstall::startup()
         swapman->setupDefaults();
         loadConfig(2);
     }
-    gotoPage(firstPage);
+    switchPage(firstPage, Navigation::Direct);
 }
 
 // turn auto-mount off and on
@@ -662,7 +619,7 @@ void MInstall::processNextPhase() noexcept
         if (modeOOBE && phase == PH_READY) {
             phase = PH_OUT_OF_BOX;
             splashText.setValue(tr("Configuring system. Please wait."));
-            gotoPage(Step::SPLASH);
+            switchPage(Step::SPLASH, Navigation::Direct);
             oobe->process();
             phase = PH_FINISHED;
             splashText.setValue(tr("Configuration complete. Restarting system."));
@@ -756,7 +713,20 @@ void MInstall::saveConfig() noexcept
 }
 
 // logic displaying pages
-int MInstall::showPage(int curr, int next) noexcept
+int MInstall::adjacentPage(int curr, int direction) const noexcept
+{
+    Q_ASSERT(direction == -1 || direction == 1);
+    const auto form = forms.constFind(curr);
+    if (form == forms.cend() || (direction < 0 && form->allowBack && !form->allowBack())) return curr;
+    if (form->returnTo) return *form->returnTo;
+    for (int step = curr + direction; step >= Step::SPLASH && step <= Step::END; step += direction) {
+        const auto candidate = forms.constFind(step);
+        if (candidate != forms.cend() && !candidate->returnTo && (!candidate->isActive || candidate->isActive())) return step;
+    }
+    return curr == Step::END && direction > 0 ? Step::END + 1 : curr;
+}
+
+int MInstall::showPage(int curr, int next, Navigation navigation) noexcept
 {
     if (next == Step::SPLASH) { // Enter splash screen
         appConf.setSection(u"GUI"_s);
@@ -765,25 +735,35 @@ int MInstall::showPage(int curr, int next) noexcept
     } else if (curr == Step::SPLASH) {
         splashText.setValue(QString());
         shell->hideSplash();
-    } else if (const auto form = forms.constFind(curr); form != forms.cend()) {
+    } else if (const auto form = forms.constFind(curr); navigation == Navigation::Linear && form != forms.cend()) {
         if (next > curr) {
             const ui::FormError error = form->page->validate(ui::Stage::Forward, automatic);
             if (error.field) {
                 shell->showError(curr, error);
                 return curr;
             }
+            if (form->beforeNext && !form->beforeNext()) return curr;
+        } else if (next < curr && form->onBack) {
+            form->onBack();
         }
-        return form->onLeave ? form->onLeave(next) : next;
     }
+    // Confirmation can enable Boot, and User can enable Old Home. Resolve the target after those hooks.
+    if (navigation == Navigation::Linear && (next == curr + 1 || next == curr - 1))
+        return adjacentPage(curr, next - curr);
     return next;
 }
 
 void MInstall::gotoPage(int next) noexcept
 {
-    if (replacer && replacer->scanning()) return;
-    shell->beginSwitch();
+    switchPage(next, Navigation::Linear);
+}
+
+void MInstall::switchPage(int next, Navigation navigation) noexcept
+{
     const int curr = currentPageIndex;
-    next = showPage(curr, next);
+    if ((replacer && replacer->scanning()) || (navigation == Navigation::Linear && next == curr - 1 && !canGoBack())) return;
+    shell->beginSwitch();
+    next = showPage(curr, next, navigation);
 
     if (oobe && !configurationLoaded && next >= Step::SERVICES && next <= Step::OLDHOME) {
         loadConfig(2);
@@ -819,7 +799,7 @@ void MInstall::gotoPage(int next) noexcept
         shell->prepareNavigation(next, !modeOOBE && next >= Step::BOOT && next <= Step::TIPS, help);
         const bool enableNext = form == forms.cend() || pageAllowsNext(next, *form->page);
         if (next == Step::CONFIRM && !automatic) core.sleep(500, true);
-        shell->enableNavigation(next != Step::BOOT && (next != Step::SWAP || advanced), enableNext);
+        shell->enableNavigation(canGoBack(), enableNext);
     }
 
     if (curr != next && form != forms.cend() && form->onShown) form->onShown();
@@ -844,7 +824,7 @@ void MInstall::closeEvent(QCloseEvent *event) noexcept
         // Shutdown for pending or fully aborted OOBE
         event->ignore();
         splashText.setValue(QString());
-        gotoPage(Step::SPLASH);
+        switchPage(Step::SPLASH, Navigation::Direct);
         proc.unhalt();
         if (!pretend) {
             const QString shutdownCmd = QFileInfo(u"/usr/bin/shutdown"_s).isExecutable()
@@ -877,7 +857,7 @@ void MInstall::abortUI(bool manual, bool closing) noexcept
     }
     // At this point the abortion has not been cancelled.
     abortion = closing ? AB_CLOSING : AB_ABORTING;
-    gotoPage(Step::SPLASH);
+    switchPage(Step::SPLASH, Navigation::Direct);
     proc.halt(true);
     // Early phase bump if waiting on input, to trigger abortion cleanup.
     if (manual && phase == PH_WAITING_FOR_INFO) processNextPhase();

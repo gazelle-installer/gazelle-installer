@@ -18,10 +18,13 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "autopart.h"
+#include "base.h"
 #include "bootman.h"
 #include "crypto.h"
 #include "minstall.h"
 #include "msettings.h"
+#include "oobe.h"
 #include "ui/context.h"
 #include "ui/itemeditor.h"
 #include "ui/qtform.h"
@@ -108,9 +111,8 @@ static void checkPageEditors(const MInstall &window, QStackedWidget *stack)
     }
 }
 
-static void checkPartitionEditors(PartMan &parts)
+static PartMan::Device *scanFixtureDisk(PartMan &parts)
 {
-    namespace Editor = ui::ItemEditor;
     // The test PATH contains only this temporary directory. No real disks are scanned.
     writeFixture("lsblk", R"(#!/bin/sh
 case "$*" in
@@ -123,7 +125,13 @@ esac
     if (!QFile::remove("lsblk")) qFatal("Could not remove disk fixture");
     auto *drive = parts.findByPath("/dev/fixture");
     if (!drive) qFatal("Synthetic drive missing");
-    auto *part = drive->addPart(16 * GB, "/", false);
+    return drive;
+}
+
+static void checkPartitionEditors(PartMan &parts)
+{
+    namespace Editor = ui::ItemEditor;
+    auto *part = scanFixtureDisk(parts)->addPart(16 * GB, "/", false);
     part->curFormat = "ext4";
     const auto cell = [&](int column) { return parts.index(part).siblingAtColumn(column); };
     const auto kind = [&](int column) { return cell(column).data(Editor::KindRole).value<Editor::Kind>(); };
@@ -315,6 +323,115 @@ static ui::FormField *findField(const MInstall &window, Step step, const QString
     }
     qFatal("Missing field '%s' on step %d", qPrintable(configKey), int(step));
 }
+
+// Exercise the registered route independently of installation I/O. Use actual module state for
+// disk encryption and account discovery, including stale settings from the other storage mode.
+class WizardRouteTest
+{
+    struct Storage {
+        QString target;
+        bool encrypted;
+        QList<Step> pages; // Between Installation and Confirmation.
+    };
+
+    static void expectTarget(const MInstall &window, Step page, int direction, int expected, const QString &scenario)
+    {
+        const int actual = window.adjacentPage(page, direction);
+        if (actual != expected)
+            qFatal("%s: step %d direction %+d expected %d, got %d", qPrintable(scenario), page, direction, expected, actual);
+    }
+
+public:
+    static void run(MInstall &window, const QString &mode, bool tui)
+    {
+        QList<Storage> storage{
+            {"Drives", false, {}}, {"Drives", true, {Step::ENCRYPTION}},
+            {"Partitions", false, {Step::PARTITIONS}}, {"Partitions", true, {Step::PARTITIONS, Step::ENCRYPTION}},
+            {"Replace", false, {Step::REPLACE}}, {"Replace", true, {Step::REPLACE}}
+        };
+        PartMan::Device *volume = nullptr;
+        if (mode == "oobe") {
+            storage = {{QString(), false, {}}};
+        } else {
+            auto *drive = scanFixtureDisk(*window.partman);
+            window.autopart->scan();
+            volume = drive->addPart(16 * GB, "/", false);
+            findField(window, Step::INSTALLATION, "Target")->setValue(QStringLiteral("Partitions"));
+            if (!window.partman->validate(true)) qFatal("Invalid custom-layout fixture");
+            window.configFile = QStringLiteral("settings.conf"); // The OEM preview already saved its result.
+            window.advanced = false;
+            if (window.showPage(Step::CONFIRM, Step::CONFIRM + 1) != Step::BOOT || !window.advanced)
+                qFatal("Custom confirmation must enable advanced before choosing the next page");
+        }
+        findField(window, Step::USER, "Username")->setValue(QStringLiteral("wizard-route-fixture"));
+        window.automatic = true; // No interactive empty-password prompt in the User forward check.
+
+        for (const Storage &layout : storage) {
+            if (volume) {
+                findField(window, Step::INSTALLATION, "Target")->setValue(layout.target);
+                findField(window, Step::INSTALLATION, "Encrypt")->setValue(
+                    layout.target == "Partitions" ? !layout.encrypted : layout.encrypted);
+                volume->encrypt = layout.target == "Drives" ? !layout.encrypted : layout.encrypted;
+            }
+            for (bool advanced : {false, true}) {
+                // A custom layout always enables advanced before leaving Confirmation.
+                window.advanced = advanced || layout.target == "Partitions";
+                for (bool snapshot : {false, true}) {
+                    if (mode != "regular" && snapshot) continue;
+                    window.oobe->haveSnapshotUserAccounts = snapshot;
+                    for (bool oldHome : {false, true}) {
+                        if (oldHome && (mode != "regular" || snapshot)) continue;
+                        const QString scenario = QString("%1 %2 encrypted=%3 advanced=%4 snapshot=%5 oldHome=%6")
+                            .arg(mode, layout.target).arg(layout.encrypted).arg(advanced).arg(snapshot).arg(oldHome);
+                        if (window.base) window.base->homes = oldHome ? QStringList{window.oobe->username()} : QStringList{};
+                        window.haveOldHome = !oldHome; // User must recompute even after a previous visit.
+
+                        QList<Step> path{Step::SPLASH, Step::TERMS};
+                        if (mode != "oobe") {
+                            path << Step::INSTALLATION << layout.pages << Step::CONFIRM;
+                            if (tui || advanced || layout.target == "Partitions") path << Step::BOOT;
+                            path << Step::SWAP;
+                        }
+                        if (mode != "oem") {
+                            path << Step::NETWORK << Step::LOCALIZATION;
+                            if (!snapshot) {
+                                path << Step::USER;
+                                if (oldHome) path << Step::OLDHOME;
+                            }
+                        }
+                        path << Step::TIPS << Step::END;
+
+                        for (int i = 0; i < path.size(); ++i) {
+                            const Step page = path[i];
+                            const int next = i + 1 < path.size() ? path[i + 1] : Step::END + 1;
+                            if (page == Step::USER && window.showPage(page, page + 1) != next)
+                                qFatal("%s: User did not route using the current home directory", qPrintable(scenario));
+                            expectTarget(window, page, 1, next, scenario);
+                            if (page == Step::TIPS) {
+                                for (auto phase : {MInstall::PH_INSTALLING, MInstall::PH_WAITING_FOR_INFO}) {
+                                    window.phase = phase;
+                                    expectTarget(window, page, -1, tui ? page : path[i - 1], scenario);
+                                }
+                                window.phase = MInstall::PH_CONFIGURING;
+                                expectTarget(window, page, -1, page, scenario);
+                                continue;
+                            }
+                            const bool back = i > 0 && page != Step::BOOT && page != Step::END
+                                && (page != Step::SWAP || advanced || layout.target == "Partitions");
+                            expectTarget(window, page, -1, back ? path[i - 1] : page, scenario);
+                        }
+                    }
+                }
+            }
+        }
+        expectTarget(window, Step::SERVICES, -1, Step::LOCALIZATION, mode);
+        expectTarget(window, Step::SERVICES, 1, Step::LOCALIZATION, mode);
+        window.phase = MInstall::PH_WAITING_FOR_INFO;
+        if (window.showPage(Step::TIPS, Step::END) != Step::TIPS) qFatal("Advanced while installation was running");
+        window.phase = MInstall::PH_FINISHED;
+        if (window.showPage(Step::TIPS, Step::END) != Step::END) qFatal("Could not finish installation");
+    }
+};
 
 static void checkCountdownCancel(MInstall &window, bool tui)
 {
@@ -517,6 +634,7 @@ int main(int argc, char **argv)
             expect(Step::NETWORK);
             if (!tui && mode == "regular") checkQtLiveNext(window);
         }
+        WizardRouteTest::run(window, mode, tui);
     }
     if (screen) {
         endwin();
