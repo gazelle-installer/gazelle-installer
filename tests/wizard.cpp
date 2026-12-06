@@ -129,6 +129,12 @@ int main(int argc, char **argv)
             expect(start);
             next();
             expect(Step::NETWORK);
+            if (tui && mode == "regular") {
+                window.handleInput('!');
+                next();
+                expect(Step::NETWORK);
+                window.handleInput(KEY_BACKSPACE);
+            }
             next();
             expect(Step::LOCALIZATION);
             auto services = [&] {
@@ -142,6 +148,15 @@ int main(int argc, char **argv)
             services();
             back();
             expect(Step::LOCALIZATION);
+            if (tui && mode == "regular") {
+                next();
+                expect(Step::USER);
+                window.handleInput('!');
+                next();
+                expect(Step::USER);
+                back();
+                expect(Step::LOCALIZATION);
+            }
             back();
             expect(Step::NETWORK);
         }

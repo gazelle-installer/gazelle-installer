@@ -111,7 +111,6 @@ private:
 
     struct RegisteredForm {
         const ui::FormPage *page;
-        std::function<ui::FormError()> validate{};
         std::function<void()> onEnter{};
         std::function<int(int)> onLeave{};
         std::function<void()> onShown{};

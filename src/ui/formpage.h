@@ -106,6 +106,7 @@ struct FormPage {
     const FormField *missingChoice() const;
     std::function<FormError()> checkInput{};
     FormError inputError() const;
+    std::function<FormError(bool automatic)> validateForward{};
 
     void manageConfig(MSettings &config) const;
 };

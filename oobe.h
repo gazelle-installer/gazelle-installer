@@ -44,10 +44,8 @@ public:
     const ui::FormPage &oldHomePage() const { return oldHome; }
     const ui::FormPage &localizationPage() const { return localization; }
     const ui::FormPage &networkPage() const { return network; }
-    ui::FormError validateNetwork();
     const ui::FormPage &userPage() const { return user; }
     QString username() const { return userName.value().toString(); }
-    ui::FormError validateUserInfo(bool automatic) const;
 
 signals:
     void servicesRequested();
@@ -79,8 +77,15 @@ private:
     ui::FormPage user;
     QString curUser, curHome;
 
-    void buildServiceList(class MIni &appconf) noexcept;
+    void setupNetworkPage(MIni &appConf);
+    ui::FormError validateNetwork();
+    void setupServicesPage(MIni &appConf) noexcept;
+    void setupLocalizationPage();
     void updateZones();
+    void setupUserPage(MIni &appConf, bool pretend);
+    ui::FormError validateUserInfo(bool automatic) const;
+    void setupOldHomePage();
+
     void resetBlueman() const;
     void setComputerName() const;
     void setLocale() const;

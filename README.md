@@ -50,14 +50,18 @@ field order, default or rule, start with the module below.
 | Network, Localization, Services, User Accounts, Existing Home Directory | `Oobe` |
 
 1. Define the fields and a `ui::FormPage` in the owning module. The order of
-   `page.fields` is the display order. Network in `oobe.cpp` is a small example.
-   Keep the fields alive for the lifetime of the page and preserve existing
-   config keys when editing a page. Put defaults, dependent choices and
-   validation beside the definition.
+   `page.fields` is the display order. For example, `Oobe::setupNetworkPage()`
+   in `oobe.cpp` lists the fields and sets their defaults, help and validation.
+   The fields are members of `Oobe`, so both views use the same values. Their
+   constructor arguments define the labels and saved config keys. Preserve
+   existing keys when changing labels or moving fields.
+   Use `page.checkInput` for live checks that control whether Next is enabled.
+   Use `page.validateForward` for checks or confirmations that should run only
+   when advancing. Its `automatic` argument identifies unattended runs.
 2. Add the page at its wizard position in `Wizard::Step` in `wizardsteps.h`.
    The lowercase identifier becomes its `--test-page` name.
 3. Register the page in `MInstall::registerPages()`. An ordinary form needs
-   only `.page`. Network adds a validator. Services uses entry and exit callbacks
+   only `.page`. Services uses entry and exit callbacks
    to accept or discard edits. The registry builds the appropriate view and
    handles navigation for both frontends. Add the page title to
    `checkPageTitles()` in `tests/wizard.cpp` and cover any new navigation branch.

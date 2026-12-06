@@ -52,7 +52,6 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     samba(u"Samba"_s, QCoreApplication::translate("MeInstall", "SaMBa Server for MS Networking"), true),
     workgroup(u"Workgroup"_s, QCoreApplication::translate("MeInstall", "Workgroup:"),
         QCoreApplication::translate("MeInstall", "Workgroup"), QCoreApplication::translate("MInstall", "Workgroup")),
-    network{QCoreApplication::translate("MeInstall", "Computer Network Names"), {&computerName, &domain, &samba, &workgroup}},
     locale(u"Locale"_s, QCoreApplication::translate("MeInstall", "Locale:"), QString()),
     area({}, QCoreApplication::translate("MInstall", "Time Area:"), QString()),
     zone(u"Timezone"_s, QCoreApplication::translate("MeInstall", "Timezone:"), QString()),
@@ -60,12 +59,10 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     clockHours(u"ClockHours"_s, QCoreApplication::translate("MeInstall", "Format:"),
         {{u"24"_s, QCoreApplication::translate("MeInstall", "13:57")}, {u"12"_s, QCoreApplication::translate("MeInstall", "1:57 PM")}}),
     serviceButton(u"pushServices"_s, QCoreApplication::translate("MeInstall", "View"), QString()),
-    localization{QCoreApplication::translate("MeInstall", "Localization Defaults"), {&locale, &area, &zone, &localClock, &clockHours, &serviceButton}},
     oldHomeAction(u"OldHomeAction"_s, QCoreApplication::translate("MeInstall", "What would you like to do with the old directory?"),
         {{u"Use"_s, QCoreApplication::translate("MeInstall", "Re-use it for this installation")},
          {u"Save"_s, QCoreApplication::translate("MeInstall", "Rename it and create a new directory")},
          {u"Delete"_s, QCoreApplication::translate("MeInstall", "Delete it and create a new directory")}}),
-    oldHome{QCoreApplication::translate("MeInstall", "Existing Home Directory"), {&oldHomeAction}},
     oem(oem), online(modeOOBE),
     userName(u"Username"_s, QCoreApplication::translate("MeInstall", "Default user login name:"), QString(), QCoreApplication::translate("MeInstall", "username")),
     passUser(u"UserPass"_s, QCoreApplication::translate("MeInstall", "Default user password:"),
@@ -75,54 +72,159 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
         QCoreApplication::translate("MeInstall", "Confirm root password:"), 0, 32767),
     autoLogin(u"Autologin"_s, QCoreApplication::translate("MeInstall", "Autologin"), false),
     saveDesktop(u"SaveDesktop"_s, QCoreApplication::translate("MeInstall", "Save live desktop changes"), false),
-    copyLiveUsb(u"CopyLiveUsb"_s, QCoreApplication::translate("MeInstall", "Copy Live-usb-storage to installed system"), false),
-    user{QCoreApplication::translate("MeInstall", "Default User Account"), {&userName, &passUser.password, &passUser.repeat,
-        &enableRoot, &passRoot.password, &passRoot.repeat, &autoLogin, &saveDesktop, &copyLiveUsb}}
+    copyLiveUsb(u"CopyLiveUsb"_s, QCoreApplication::translate("MeInstall", "Copy Live-usb-storage to installed system"), false)
 {
-    appConf.setSection(u"OOBE"_s);
+    setupNetworkPage(appConf);
+    setupServicesPage(appConf);
+    setupLocalizationPage();
+    setupUserPage(appConf, pretend);
+    setupOldHomePage();
 
-    computerName.setValue(appConf.getString(u"DefaultHostName"_s));
-    user.initialFocus = &userName;
-    user.passwords = {&passUser, &passRoot};
-    userName.requiredMessage = QCoreApplication::translate("MInstall", "Please fill in all required fields before continuing.");
-    auto rootChanged = [this] {
-        passRoot.password.setEnabled(enableRoot.value().toBool());
-        passRoot.repeat.setEnabled(enableRoot.value().toBool());
-    };
-    connect(&enableRoot, &ui::FormField::valueChanged, this, rootChanged);
-    enableRoot.setValue(appConf.getBoolean(u"RootAccountDefault"_s));
-    rootChanged();
-
-    //hide save desktop changes checkbox, for pesky desktop environments
-    if (!appConf.getBoolean(u"CanSaveDesktopChanges"_s, true)){
-        saveDesktop.visible = false;
+    // Current user details
+    curUser = getlogin();
+    // Fall back to "demo" if running directly as root (TUI mode) or if getlogin() returns empty,
+    // since using "root" as the template user would corrupt /etc/passwd and other system files
+    // in the installed system by replacing all occurrences of "root" with the new username.
+    if (curUser.isEmpty() || curUser == "root"_L1) {
+        curUser = "demo"_L1;
     }
+    // Using $HOME results in the wrong directory when run as root (with su).
+    MProcess::Section sect(proc, nullptr);
+    proc.shell("echo ~"_L1 + curUser, nullptr, true);
+    curHome = proc.readOut(true);
+    if (curHome.isEmpty()) {
+        curHome = "/home/"_L1 + curUser;
+    }
+    qDebug() << "Current user:" << curUser << curHome;
+}
 
+void Oobe::setupNetworkPage(MIni &appConf)
+{
+    network.title = QCoreApplication::translate("MeInstall", "Computer Network Names");
+    network.fields = {&computerName, &domain, &samba, &workgroup};
+    network.validateForward = [this](bool) { return validateNetwork(); };
+    network.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Computer Identity") + "</b><br/>"
+            + QCoreApplication::translate("MInstall", "The computer name is a common unique name which will identify your computer if it is on a network.")
+            + QCoreApplication::translate("MInstall", "The computer domain is unlikely to be used unless your ISP or local network requires it.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The computer and domain names can contain only alphanumeric characters, dots, hyphens. "
+                "They cannot contain blank spaces, start or end with hyphens.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The SaMBa Server needs to be activated if you want to use it to share some of your directories or printer "
+                "with a local computer that is running MS-Windows or Mac OSX.") + "</p>"_L1;
+
+    appConf.setSection(u"OOBE"_s);
+    computerName.setValue(appConf.getString(u"DefaultHostName"_s));
     appConf.setSection();
 
-    // User accounts
-    connect(&userName, &ui::FormField::valueChanged, this, [this] {
-        // A decision about one home directory must not carry over to another.
-        oldHomeAction.setValue(QString());
-    });
-    user.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Default User Login") + "</b><br/>"_L1
-            + QCoreApplication::translate("MInstall", "Please enter the name for a new (default) user account that you will use on a daily basis."
-                " If needed, you can add other user accounts later with %1 User Manager.").arg(appConf.getString(u"Name"_s)) + "</p>"_L1
-            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Root (administrator) account") + "</b><br/>"_L1
-            + QCoreApplication::translate("MInstall", "The root user is similar to the Administrator user in some other operating systems."
-                " You should not use the root user as your daily user account.") + "<br/>"_L1
-            + QCoreApplication::translate("MInstall", "The root account is disabled on MX Linux, as administrative tasks are performed with an elevation prompt for the default user.") + "<br/>"
-            "<i>"_L1 + QCoreApplication::translate("MInstall", "Enabling the root account is strongly recommended for antiX Linux.") + "</i></p>"_L1
-            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Passwords") + "</b><br/>"_L1
-            + QCoreApplication::translate("MInstall", "Enter a new password for your default user account and for the root account."
-                " Each password must be entered twice.") + "</p>"_L1
-            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "No passwords") + "</b><br/>"_L1
-            + QCoreApplication::translate("MInstall", "If you want the default user account to have no password, leave its password fields empty."
-                " This allows you to log in without requiring a password.") + "<br/>"_L1
-            + QCoreApplication::translate("MInstall", "Obviously, this should only be done in situations where the user account"
-                " does not need to be secure, such as a public terminal.") + "</p>"_L1;
-    saveDesktop.description = QCoreApplication::translate("MeInstall", "Desktop modifications made in the live environment will be carried over to the installed OS");
-    copyLiveUsb.description = QCoreApplication::translate("MeInstall", "Copy the contents of Live-usb-storage from the live medium to the installed system's home directory");
+    //check for samba
+    const bool hasInitSmb = QFileInfo(u"/etc/init.d/smbd"_s).exists();
+    const bool hasSystemdSmb = QFileInfo(u"/usr/lib/systemd/system/smb.service"_s).exists()
+        || QFileInfo(u"/usr/lib/systemd/system/smbd.service"_s).exists()
+        || QFileInfo(u"/lib/systemd/system/smb.service"_s).exists();
+    if (!hasInitSmb && !hasSystemdSmb) {
+        workgroup.enabled = false;
+        workgroup.setValue(QString());
+        samba.enabled = false;
+        samba.setValue(false);
+    }
+    // check for the Samba server
+    QString val;
+    if (QFileInfo::exists(u"/usr/bin/dpkg"_s)) {
+        proc.shell(u"dpkg -s samba | grep '^Status.*ok.*' | sed -e 's/.*ok //'"_s, nullptr, true);
+        val = proc.readOut();
+    } else if (QFileInfo::exists(u"/usr/bin/pacman"_s)) {
+        proc.shell(u"pacman -Qi samba >/dev/null 2>&1 && echo installed || echo missing"_s, nullptr, true);
+        val = proc.readOut();
+    } else if (hasInitSmb || hasSystemdSmb) {
+        val = u"installed"_s; // fall back to services present on non-Debian systems
+    }
+    haveSamba = (val.compare("installed"_L1, Qt::CaseInsensitive) == 0);
+}
+
+ui::FormError Oobe::validateNetwork()
+{
+    static const QRegularExpression invalidName(u"[^0-9a-zA-Z-.]|^[.-]|[.-]$|\\.\\."_s);
+    const QString name = computerName.value().toString();
+    if (name.isEmpty()) return {&computerName, tr("Please enter a computer name."), {}};
+    if (name.contains(invalidName)) {
+        return {&computerName, tr("The computer name contains invalid characters."),
+            tr("Please choose a different name before proceeding.")};
+    }
+    const QString domainName = domain.value().toString();
+    if (domainName.isEmpty()) return {&domain, tr("Please enter a domain name."), {}};
+    if (domainName.contains(invalidName)) {
+        return {&domain, tr("The computer domain contains invalid characters."),
+            tr("Please choose a different name before proceeding.")};
+    }
+    if (haveSamba && workgroup.enabled && workgroup.value().toString().isEmpty()) {
+        return {&workgroup, tr("Please enter a workgroup."), {}};
+    }
+    if (!haveSamba) workgroup.setValue(QString());
+    return {};
+}
+
+void Oobe::setupServicesPage(MIni &appConf) noexcept
+{
+    MIni services_desc(u"/usr/share/gazelle-installer-data/services.list"_s, MIni::ReadOnly);
+
+    services.title = QCoreApplication::translate("MeInstall", "Common Services to Enable");
+    services.checkListColumns = {QCoreApplication::translate("MeInstall", "Service"),
+        QCoreApplication::translate("MeInstall", "Description")};
+    services.nextLabel = QCoreApplication::translate("MInstall", "OK");
+    services.emptyMessage = tr("No configurable services were found.");
+    QStringList categories;
+    QHash<QString, QList<ui::FormField *>> groups;
+    appConf.setSection(u"Services"_s);
+    for (const QStringList &keys = appConf.getKeys(); const QString &service : keys) {
+        const QString &lang = QLocale::system().bcp47Name().toLower();
+        services_desc.setSection(lang);
+        if (!services_desc.contains(service)) {
+            services_desc.setSection(QString()); // Use English definition
+        }
+        QStringList list = services_desc.getString(service).split(',');
+        if (list.size() != 2) continue;
+        const QString &category = list.at(0).trimmed();
+        const QString &description = list.at(1).trimmed();
+
+        const bool hasService = QFile::exists("/etc/init.d/"_L1 + service)
+            || QFile::exists("/etc/sv/"_L1 + service)
+            || QFile::exists("/usr/lib/systemd/system/"_L1 + service + ".service"_L1)
+            || QFile::exists("/lib/systemd/system/"_L1 + service + ".service"_L1)
+            || QFile::exists("/etc/systemd/system/"_L1 + service + ".service"_L1);
+        if (hasService) {
+            auto *field = new ui::FormField(service, service, appConf.getBoolean(service));
+            field->setParent(this);
+            field->group = category;
+            field->description = description;
+            if (!groups.contains(category)) categories.append(category);
+            groups[category].append(field);
+        }
+    }
+    appConf.setSection();
+    for (const QString &category : categories) services.fields.append(groups.value(category));
+    services.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Common Services to Enable") + "</b><br/>"
+            + QCoreApplication::translate("MInstall", "Select any of these common services that you might need with your system configuration"
+                " and the services will be started automatically when you start %1.").arg(appConf.getString(u"Name"_s)) + "</p>"_L1;
+}
+
+void Oobe::beginServiceSelection()
+{
+    serviceSelectionOnEntry.clear();
+    for (const ui::FormField *field : services.fields) {
+        serviceSelectionOnEntry.insert(field->key, field->value().toBool());
+    }
+}
+
+void Oobe::cancelServiceSelection()
+{
+    for (ui::FormField *field : services.fields) {
+        field->setValue(serviceSelectionOnEntry.value(field->key));
+    }
+}
+
+void Oobe::setupLocalizationPage()
+{
+    localization.title = QCoreApplication::translate("MeInstall", "Localization Defaults");
+    localization.fields = {&locale, &area, &zone, &localClock, &clockHours, &serviceButton};
     localization.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Localization Defaults") + "</b><br/>"_L1
             + QCoreApplication::translate("MInstall", "Set the default locale. This will apply unless they are overridden later by the user.") + "</p>"_L1
             "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Configure Clock") + "</b><br/>"_L1
@@ -190,6 +292,63 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     }
     std::sort(locales.begin(), locales.end(), byLabel);
     locale.setOptions(std::move(locales), QLocale::system().name() + ".UTF-8"_L1);
+}
+
+void Oobe::updateZones()
+{
+    const QString prefix = area.value().toString() + '/';
+    QList<ui::FormChoice> zones;
+    for (const QString &name : std::as_const(timeZones)) {
+        if (name.startsWith(prefix)) zones.append({name, name.section('/', 1).replace('_', ' ')});
+    }
+    std::sort(zones.begin(), zones.end(), [](const auto &a, const auto &b) { return a.label < b.label; });
+    const QString selected = zones.isEmpty() ? QString() : zones.first().value;
+    zone.setOptions(std::move(zones), selected);
+}
+
+void Oobe::setupUserPage(MIni &appConf, bool pretend)
+{
+    user.title = QCoreApplication::translate("MeInstall", "Default User Account");
+    user.fields = {&userName, &passUser.password, &passUser.repeat, &enableRoot,
+        &passRoot.password, &passRoot.repeat, &autoLogin, &saveDesktop, &copyLiveUsb};
+    user.validateForward = [this](bool automatic) { return validateUserInfo(automatic); };
+    user.initialFocus = &userName;
+    user.passwords = {&passUser, &passRoot};
+    userName.requiredMessage = QCoreApplication::translate("MInstall", "Please fill in all required fields before continuing.");
+    auto rootChanged = [this] {
+        passRoot.password.setEnabled(enableRoot.value().toBool());
+        passRoot.repeat.setEnabled(enableRoot.value().toBool());
+    };
+    connect(&enableRoot, &ui::FormField::valueChanged, this, rootChanged);
+    appConf.setSection(u"OOBE"_s);
+    enableRoot.setValue(appConf.getBoolean(u"RootAccountDefault"_s));
+    rootChanged();
+
+    //hide save desktop changes checkbox, for pesky desktop environments
+    if (!appConf.getBoolean(u"CanSaveDesktopChanges"_s, true)){
+        saveDesktop.visible = false;
+    }
+
+    appConf.setSection();
+
+    user.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Default User Login") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Please enter the name for a new (default) user account that you will use on a daily basis."
+                " If needed, you can add other user accounts later with %1 User Manager.").arg(appConf.getString(u"Name"_s)) + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Root (administrator) account") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The root user is similar to the Administrator user in some other operating systems."
+                " You should not use the root user as your daily user account.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "The root account is disabled on MX Linux, as administrative tasks are performed with an elevation prompt for the default user.") + "<br/>"
+            "<i>"_L1 + QCoreApplication::translate("MInstall", "Enabling the root account is strongly recommended for antiX Linux.") + "</i></p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Passwords") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Enter a new password for your default user account and for the root account."
+                " Each password must be entered twice.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "No passwords") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If you want the default user account to have no password, leave its password fields empty."
+                " This allows you to log in without requiring a password.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "Obviously, this should only be done in situations where the user account"
+                " does not need to be secure, such as a public terminal.") + "</p>"_L1;
+    saveDesktop.description = QCoreApplication::translate("MeInstall", "Desktop modifications made in the live environment will be carried over to the installed OS");
+    copyLiveUsb.description = QCoreApplication::translate("MeInstall", "Copy the contents of Live-usb-storage from the live medium to the installed system's home directory");
 
     if (online) {
         saveDesktop.visible = false;
@@ -201,80 +360,6 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
             " | grep -Ev '^(lost\\+found|demo|snapshot)$' | grep -q '[a-zA-Z0-9]'"_s);
         qDebug() << "check for possible snapshot:" << haveSnapshotUserAccounts;
     }
-
-    //check for samba
-    const bool hasInitSmb = QFileInfo(u"/etc/init.d/smbd"_s).exists();
-    const bool hasSystemdSmb = QFileInfo(u"/usr/lib/systemd/system/smb.service"_s).exists()
-        || QFileInfo(u"/usr/lib/systemd/system/smbd.service"_s).exists()
-        || QFileInfo(u"/lib/systemd/system/smb.service"_s).exists();
-    if (!hasInitSmb && !hasSystemdSmb) {
-        workgroup.enabled = false;
-        workgroup.setValue(QString());
-        samba.enabled = false;
-        samba.setValue(false);
-    }
-    // check for the Samba server
-    QString val;
-    if (QFileInfo::exists(u"/usr/bin/dpkg"_s)) {
-        proc.shell(u"dpkg -s samba | grep '^Status.*ok.*' | sed -e 's/.*ok //'"_s, nullptr, true);
-        val = proc.readOut();
-    } else if (QFileInfo::exists(u"/usr/bin/pacman"_s)) {
-        proc.shell(u"pacman -Qi samba >/dev/null 2>&1 && echo installed || echo missing"_s, nullptr, true);
-        val = proc.readOut();
-    } else if (hasInitSmb || hasSystemdSmb) {
-        val = u"installed"_s; // fall back to services present on non-Debian systems
-    }
-    haveSamba = (val.compare("installed"_L1, Qt::CaseInsensitive) == 0);
-
-    buildServiceList(appConf);
-    services.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Common Services to Enable") + "</b><br/>"
-            + QCoreApplication::translate("MInstall", "Select any of these common services that you might need with your system configuration"
-                " and the services will be started automatically when you start %1.").arg(appConf.getString(u"Name"_s)) + "</p>"_L1;
-    network.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Computer Identity") + "</b><br/>"
-            + QCoreApplication::translate("MInstall", "The computer name is a common unique name which will identify your computer if it is on a network.")
-            + QCoreApplication::translate("MInstall", "The computer domain is unlikely to be used unless your ISP or local network requires it.") + "</p>"_L1
-            "<p>"_L1 + QCoreApplication::translate("MInstall", "The computer and domain names can contain only alphanumeric characters, dots, hyphens. "
-                "They cannot contain blank spaces, start or end with hyphens.") + "</p>"_L1
-            "<p>"_L1 + QCoreApplication::translate("MInstall", "The SaMBa Server needs to be activated if you want to use it to share some of your directories or printer "
-                "with a local computer that is running MS-Windows or Mac OSX.") + "</p>"_L1;
-
-    oldHome.introduction = [this] {
-        const QString user = userName.value().toString();
-        if (user.isEmpty()) return QString();
-        return QCoreApplication::translate("MInstall", "The home directory for %1 already exists.").arg(user);
-    };
-    oldHome.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Old Home Directory") + "</b><br/>"_L1
-            + QCoreApplication::translate("MInstall", "A home directory already exists for the user name you have chosen."
-                " This screen allows you to choose what happens to this directory.") + "</p>"_L1
-            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Re-use it for this installation") + "</b><br/>"_L1
-            + QCoreApplication::translate("MInstall", "The old home directory will be used for this user account."
-                " This is a good choice when upgrading, and your files and settings will be readily available.") + "</p>"_L1
-            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Rename it and create a new directory") + "</b><br/>"_L1
-            + QCoreApplication::translate("MInstall", "A new home directory will be created for the user, but the old home directory will be renamed."
-                " Your files and settings will not be immediately visible in the new installation, but can be accessed using the renamed directory.") + "</p>"_L1
-            "<p>"_L1 + QCoreApplication::translate("MInstall", "The old directory will have a number at the end of it, depending on how many times the directory has been renamed before.") + "</p>"_L1
-            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Delete it and create a new directory") + "</b><br/>"_L1
-            + QCoreApplication::translate("MInstall", "The old home directory will be deleted, and a new one will be created from scratch.") + "<br/>"_L1
-            "<b>"_L1 + QCoreApplication::translate("MInstall", "Warning") + "</b>: "_L1
-            + QCoreApplication::translate("MInstall", "All files and settings will be deleted permanently if this option is selected."
-                " Your chances of recovering them are low.") + "</p>"_L1;
-
-    // Current user details
-    curUser = getlogin();
-    // Fall back to "demo" if running directly as root (TUI mode) or if getlogin() returns empty,
-    // since using "root" as the template user would corrupt /etc/passwd and other system files
-    // in the installed system by replacing all occurrences of "root" with the new username.
-    if (curUser.isEmpty() || curUser == "root"_L1) {
-        curUser = "demo"_L1;
-    }
-    // Using $HOME results in the wrong directory when run as root (with su).
-    MProcess::Section sect(proc, nullptr);
-    proc.shell("echo ~"_L1 + curUser, nullptr, true);
-    curHome = proc.readOut(true);
-    if (curHome.isEmpty()) {
-        curHome = "/home/"_L1 + curUser;
-    }
-    qDebug() << "Current user:" << curUser << curHome;
 
     // Detect Live-usb-storage symlinks or mountpoints in live user homes
     bool hasLiveUsbStorage = false;
@@ -302,6 +387,65 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     if (oem || online || !hasLiveUsbStorage) {
         copyLiveUsb.visible = false;
     }
+}
+
+ui::FormError Oobe::validateUserInfo(bool automatic) const
+{
+    const QString name = username();
+    const QString detail = tr("Please choose a different name before proceeding.");
+    static const QRegularExpression allowed(u"^[a-zA-Z_][a-zA-Z0-9_-]*[$]?$"_s);
+    if (!allowed.match(name).hasMatch()) {
+        return {&userName, tr("The user name cannot contain special characters or spaces."), detail};
+    }
+    QFile file(u"/etc/passwd"_s);
+    if (file.open(QFile::ReadOnly | QFile::Text)) {
+        const QByteArray match = name.toUtf8() + ':';
+        while (!file.atEnd()) {
+            if (file.readLine().startsWith(match)) return {&userName, tr("The chosen user name is in use."), detail};
+        }
+    }
+    if (!automatic) {
+        auto confirmEmpty = [this](const QString &message) {
+            return ui::QMessageBox::warning(gui.boxMain, tr("Warning"),
+                message + "\n\n"_L1 + tr("Are you sure you want to continue?"),
+                ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) == ui::QMessageBox::Yes;
+        };
+        if (passUser.password.value().toString().isEmpty()
+            && !confirmEmpty(tr("You did not provide a passphrase for %1.").arg(name))) return {&passUser.password, {}, {}};
+        if (enableRoot.value().toBool() && passRoot.password.value().toString().isEmpty()
+            && !confirmEmpty(tr("You did not provide a password for the root account."))) return {&passRoot.password, {}, {}};
+    }
+    return {};
+}
+
+void Oobe::setupOldHomePage()
+{
+    oldHome.title = QCoreApplication::translate("MeInstall", "Existing Home Directory");
+    oldHome.fields = {&oldHomeAction};
+    connect(&userName, &ui::FormField::valueChanged, this, [this] {
+        // A decision about one home directory must not carry over to another.
+        oldHomeAction.setValue(QString());
+    });
+    oldHome.introduction = [this] {
+        const QString user = userName.value().toString();
+        if (user.isEmpty()) return QString();
+        return QCoreApplication::translate("MInstall", "The home directory for %1 already exists.").arg(user);
+    };
+    oldHome.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Old Home Directory") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "A home directory already exists for the user name you have chosen."
+                " This screen allows you to choose what happens to this directory.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Re-use it for this installation") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The old home directory will be used for this user account."
+                " This is a good choice when upgrading, and your files and settings will be readily available.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Rename it and create a new directory") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "A new home directory will be created for the user, but the old home directory will be renamed."
+                " Your files and settings will not be immediately visible in the new installation, but can be accessed using the renamed directory.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The old directory will have a number at the end of it, depending on how many times the directory has been renamed before.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Delete it and create a new directory") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The old home directory will be deleted, and a new one will be created from scratch.") + "<br/>"_L1
+            "<b>"_L1 + QCoreApplication::translate("MInstall", "Warning") + "</b>: "_L1
+            + QCoreApplication::translate("MInstall", "All files and settings will be deleted permanently if this option is selected."
+                " Your chances of recovering them are low.") + "</p>"_L1;
 }
 
 void Oobe::manageConfig(MSettings &config) noexcept
@@ -413,86 +557,6 @@ void Oobe::process() const
         }
 
     }
-}
-
-/* Services */
-
-void Oobe::buildServiceList(MIni &appconf) noexcept
-{
-    MIni services_desc(u"/usr/share/gazelle-installer-data/services.list"_s, MIni::ReadOnly);
-
-    services.title = QCoreApplication::translate("MeInstall", "Common Services to Enable");
-    services.checkListColumns = {QCoreApplication::translate("MeInstall", "Service"),
-        QCoreApplication::translate("MeInstall", "Description")};
-    services.nextLabel = QCoreApplication::translate("MInstall", "OK");
-    services.emptyMessage = tr("No configurable services were found.");
-    QStringList categories;
-    QHash<QString, QList<ui::FormField *>> groups;
-    appconf.setSection(u"Services"_s);
-    for (const QStringList &keys = appconf.getKeys(); const QString &service : keys) {
-        const QString &lang = QLocale::system().bcp47Name().toLower();
-        services_desc.setSection(lang);
-        if (!services_desc.contains(service)) {
-            services_desc.setSection(QString()); // Use English definition
-        }
-        QStringList list = services_desc.getString(service).split(',');
-        if (list.size() != 2) continue;
-        const QString &category = list.at(0).trimmed();
-        const QString &description = list.at(1).trimmed();
-
-        const bool hasService = QFile::exists("/etc/init.d/"_L1 + service)
-            || QFile::exists("/etc/sv/"_L1 + service)
-            || QFile::exists("/usr/lib/systemd/system/"_L1 + service + ".service"_L1)
-            || QFile::exists("/lib/systemd/system/"_L1 + service + ".service"_L1)
-            || QFile::exists("/etc/systemd/system/"_L1 + service + ".service"_L1);
-        if (hasService) {
-            auto *field = new ui::FormField(service, service, appconf.getBoolean(service));
-            field->setParent(this);
-            field->group = category;
-            field->description = description;
-            if (!groups.contains(category)) categories.append(category);
-            groups[category].append(field);
-        }
-    }
-    appconf.setSection();
-    for (const QString &category : categories) services.fields.append(groups.value(category));
-}
-
-void Oobe::beginServiceSelection()
-{
-    serviceSelectionOnEntry.clear();
-    for (const ui::FormField *field : services.fields) {
-        serviceSelectionOnEntry.insert(field->key, field->value().toBool());
-    }
-}
-
-void Oobe::cancelServiceSelection()
-{
-    for (ui::FormField *field : services.fields) {
-        field->setValue(serviceSelectionOnEntry.value(field->key));
-    }
-}
-
-ui::FormError Oobe::validateNetwork()
-{
-    static const QRegularExpression invalidName(u"[^0-9a-zA-Z-.]|^[.-]|[.-]$|\\.\\."_s);
-    const QString name = computerName.value().toString();
-    if (name.isEmpty()) return {&computerName, tr("Please enter a computer name."), {}};
-    if (name.contains(invalidName)) {
-        return {&computerName, tr("The computer name contains invalid characters."),
-            tr("Please choose a different name before proceeding.")};
-    }
-    const QString domainName = domain.value().toString();
-    if (domainName.isEmpty()) return {&domain, tr("Please enter a domain name."), {}};
-    if (domainName.contains(invalidName)) {
-        return {&domain, tr("The computer domain contains invalid characters."),
-            tr("Please choose a different name before proceeding.")};
-    }
-    if (haveSamba && workgroup.enabled && workgroup.value().toString().isEmpty()) {
-        return {&workgroup, tr("Please enter a workgroup."), {}};
-    }
-    if (!haveSamba) workgroup.setValue(QString());
-    return {};
 }
 
 // set the computer name, can not be rerun
@@ -675,35 +739,6 @@ void Oobe::setUserClockFormat(const QString &skelpath) const noexcept
         sedIfExists("sed -i 's/%k:%M/%k:%M/g' "_L1, skelpath + "/.fluxbox/init"_L1);
         sedIfExists("sed -i 's/%H:%M/%k:%M/g' "_L1, skelpath + "/.jwm/tray"_L1);
     }
-}
-
-ui::FormError Oobe::validateUserInfo(bool automatic) const
-{
-    const QString name = username();
-    const QString detail = tr("Please choose a different name before proceeding.");
-    static const QRegularExpression allowed(u"^[a-zA-Z_][a-zA-Z0-9_-]*[$]?$"_s);
-    if (!allowed.match(name).hasMatch()) {
-        return {&userName, tr("The user name cannot contain special characters or spaces."), detail};
-    }
-    QFile file(u"/etc/passwd"_s);
-    if (file.open(QFile::ReadOnly | QFile::Text)) {
-        const QByteArray match = name.toUtf8() + ':';
-        while (!file.atEnd()) {
-            if (file.readLine().startsWith(match)) return {&userName, tr("The chosen user name is in use."), detail};
-        }
-    }
-    if (!automatic) {
-        auto confirmEmpty = [this](const QString &message) {
-            return ui::QMessageBox::warning(gui.boxMain, tr("Warning"),
-                message + "\n\n"_L1 + tr("Are you sure you want to continue?"),
-                ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) == ui::QMessageBox::Yes;
-        };
-        if (passUser.password.value().toString().isEmpty()
-            && !confirmEmpty(tr("You did not provide a passphrase for %1.").arg(name))) return {&passUser.password, {}, {}};
-        if (enableRoot.value().toBool() && passRoot.password.value().toString().isEmpty()
-            && !confirmEmpty(tr("You did not provide a password for the root account."))) return {&passRoot.password, {}, {}};
-    }
-    return {};
 }
 
 // setup the user, cannot be rerun
@@ -910,18 +945,6 @@ void Oobe::handleLiveUsbStorage() const
 void Oobe::resetBlueman() const
 {
     proc.exec(u"runuser"_s, {u"-l"_s, curUser, u"-c"_s, u"dconf reset /org/blueman/transfer/shared-path"_s}); //reset blueman path
-}
-
-void Oobe::updateZones()
-{
-    const QString prefix = area.value().toString() + '/';
-    QList<ui::FormChoice> zones;
-    for (const QString &name : std::as_const(timeZones)) {
-        if (name.startsWith(prefix)) zones.append({name, name.section('/', 1).replace('_', ' ')});
-    }
-    std::sort(zones.begin(), zones.end(), [](const auto &a, const auto &b) { return a.label < b.label; });
-    const QString selected = zones.isEmpty() ? QString() : zones.first().value;
-    zone.setOptions(std::move(zones), selected);
 }
 
 /* Helpers*/

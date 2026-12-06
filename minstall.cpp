@@ -541,7 +541,6 @@ void MInstall::registerPages()
         }},
         {Step::NETWORK, {
             .page = &oobe->networkPage(),
-            .validate = [this] { return oobe->validateNetwork(); },
             .onLeave = [this](int next) -> int {
                 if (next < Step::NETWORK) return modeOOBE ? Step::TERMS : Step::SWAP;
                 return next;
@@ -556,7 +555,6 @@ void MInstall::registerPages()
         }},
         {Step::USER, {
             .page = &oobe->userPage(),
-            .validate = [this] { return oobe->validateUserInfo(automatic); },
             .onLeave = [this](int next) -> int {
                 if (next > Step::USER) {
                     haveOldHome = base && base->homes.contains(oobe->username());
@@ -1028,8 +1026,8 @@ int MInstall::showPage(int curr, int next) noexcept
         if (next > curr) {
             ui::FormError error = form->tui ? form->tui->inputError() : ui::FormError{};
             if (!error.field) error = form->page->inputError();
-            if (!error.field && form->validate) {
-                error = form->validate();
+            if (!error.field && form->page->validateForward) {
+                error = form->page->validateForward(automatic);
             }
             if (error.field) {
                 if (form->tui) {
