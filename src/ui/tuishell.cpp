@@ -1,4 +1,5 @@
 #include "tuishell.h"
+#include <QDeadlineTimer>
 #include <QScopedValueRollback>
 #include <clocale>
 #include <csignal>
@@ -136,16 +137,20 @@ void TuiShell::setScanning(bool)
 bool TuiShell::confirmRebootCountdown()
 {
     ui::Context::TerminalModal dialog;
-    constexpr int countdownSeconds = 5;
+    const QDeadlineTimer deadline(5000, Qt::PreciseTimer);
+    int displayedSeconds = 0;
     bool cancelled = false;
 
-    for (int remaining = countdownSeconds; remaining > 0 && !cancelled; --remaining) {
-        for (int tick = 0; tick < 10 && !cancelled; ++tick) {
-            const int middle = LINES / 2;
+    while (!cancelled) {
+        const int timeLeft = deadline.remainingTime();
+        if (timeLeft == 0) break;
+        const int remaining = (timeLeft + 999) / 1000;
+        const int middle = LINES / 2;
+        if (remaining != displayedSeconds) {
             if (qtui::terminalTooSmall()) {
                 qtui::drawSizeHint();
             } else {
-                clear();
+                erase();
                 const auto center = [](int row, const QString &text) {
                     const QString line = qtui::displayLeft(text, COLS - 2);
                     mvaddstr(row, (COLS - qtui::displayWidth(line)) / 2, line.toUtf8().constData());
@@ -161,17 +166,22 @@ bool TuiShell::confirmRebootCountdown()
                 center(middle + 3, MInstall::tr("Press C or Esc to cancel"));
             }
             refresh();
+            displayedSeconds = remaining;
+        }
 
-            const int ch = qtui::readModalKey(stdscr, 100);
-            if (ch == 'c' || ch == 'C' || ch == 3 || ch == 27 /*Esc*/) {
+        const int nextChangeIn = qMax(0, int(deadline.remainingTime()) - (remaining - 1) * 1000);
+        const int ch = qtui::readModalKey(stdscr, nextChangeIn);
+        if (ch == KEY_RESIZE) {
+            clearok(stdscr, TRUE);
+            displayedSeconds = 0;
+        } else if (ch == 'c' || ch == 'C' || ch == 3 || ch == 27 /*Esc*/) {
+            cancelled = true;
+        } else if (ch == KEY_MOUSE) {
+            MEVENT event;
+            if (getmouse(&event) == OK
+                && (event.bstate & (BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))
+                && !qtui::terminalTooSmall() && event.y == middle + 1) {
                 cancelled = true;
-            } else if (ch == KEY_MOUSE) {
-                MEVENT event;
-                if (getmouse(&event) == OK
-                    && (event.bstate & (BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))
-                    && !qtui::terminalTooSmall() && event.y == middle + 1) {
-                    cancelled = true;
-                }
             }
         }
     }

@@ -439,6 +439,11 @@ static void checkCountdownCancel(MInstall &window, bool tui)
 {
     if (tui) {
         if (ungetch('c') == ERR) qFatal("Could not queue countdown cancellation");
+        // ungetch is LIFO: the cancel key must still work after an input burst
+        // that would have exhausted all 50 ticks of the old countdown.
+        for (int i = 0; i < 60; ++i) {
+            if (ungetch(i % 2 ? 'x' : KEY_RESIZE) == ERR) qFatal("Could not queue countdown input");
+        }
     } else {
         QTimer::singleShot(0, &window, [&window] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
