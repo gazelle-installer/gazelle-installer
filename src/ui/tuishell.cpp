@@ -1,7 +1,9 @@
 #include "tuishell.h"
-#include <chrono>
+#include <QScopedValueRollback>
 #include <clocale>
-#include <thread>
+#include <poll.h>
+#include <unistd.h>
+#include "context.h"
 #include "minstall.h"
 #include "ui_meinstall.h"
 #include "qmessagebox.h"
@@ -13,45 +15,84 @@ using Wizard::Step;
 
 TuiShell::TuiShell(MInstall &window, MProcess &proc) : WizardShell(window, proc)
 {
-    proc.setProgressCallback([this] { pollProgress(); });
-}
-
-void TuiShell::pollProgress()
-{
-    if (wizard.getCurrentPage() != Step::TIPS) return;
-    ++spinnerTick;
-    renderCurrentPage();
-    refresh();
-
-    // Poll for non-blocking input during installation
-    // This allows the reboot checkbox to be toggled while installing
-    timeout(0);  // Non-blocking getch
-    int ch = getch();
-    if (ch != ERR) {
-        if (ch == KEY_MOUSE) {
-            MEVENT event;
-            if (getmouse(&event) == OK) {
-                handleMouse(event.y, event.x, event.bstate);
-            }
-        } else {
-            handleInput(ch);
-        }
+    readTimer.setSingleShot(true);
+    paintTimer.setSingleShot(true);
+    advanceTimer.setSingleShot(true);
+    connect(&readTimer, &QTimer::timeout, this, &TuiShell::readInput);
+    connect(&paintTimer, &QTimer::timeout, this, [this] {
         renderCurrentPage();
         refresh();
+    });
+    connect(&advanceTimer, &QTimer::timeout, this, [this] {
+        if (pendingAdvance && !inAction && !modal && !exitRequested) {
+            pendingAdvance = false;
+            runAction([this] { advance(); });
+        }
+    });
+    spinner.setInterval(100);
+    connect(&spinner, &QTimer::timeout, this, [this] {
+        spinnerTick = (spinnerTick + 1) % 4;
+        requestRepaint();
+    });
+    connect(this, &WizardShell::progressChanged, this, &TuiShell::requestRepaint);
+    connect(ui::Context::instance(), &ui::Context::terminalModalChanged, this, &TuiShell::setModal);
+}
+
+void TuiShell::start(std::function<void()> startup)
+{
+    QTimer::singleShot(0, this, [this, startup = std::move(startup)] { runAction(startup); });
+}
+
+void TuiShell::runAction(const std::function<void()> &action)
+{
+    Q_ASSERT(!inAction);
+    {
+        QScopedValueRollback guard(inAction, true);
+        action();
     }
-    timeout(-1);  // Restore blocking mode
+    spinner.stop();
+    if (pendingAdvance && !modal && !exitRequested) advanceTimer.start(0);
+    requestRepaint();
+}
+
+void TuiShell::requestRepaint()
+{
+    if (!modal && !exitRequested && !paintTimer.isActive()) paintTimer.start(0);
+}
+
+void TuiShell::setModal(bool active)
+{
+    modal = active;
+    if (input) input->setEnabled(!active && !exitRequested);
+    if (active) {
+        readTimer.stop();
+        paintTimer.stop();
+    } else {
+        requestRepaint();
+        if (input && !exitRequested) readTimer.start(0); // Drain any bytes already buffered by ncurses.
+        if (pendingAdvance && !inAction && !exitRequested) advanceTimer.start(0);
+    }
 }
 
 QWidget *TuiShell::createPage(int step, const ui::FormPage &page, const QtFactory &, const TuiFactory &tui)
 {
     auto *form = tui ? tui() : new ui::TuiForm(page, this);
     forms.insert(step, form);
-    connect(form, &ui::TuiForm::repaintRequested, this, [this, step] {
-        if (wizard.getCurrentPage() == step) {
-            renderCurrentPage();
-            refresh();
-        }
-    });
+    const auto changed = [this, step] {
+        if (wizard.getCurrentPage() == step) requestRepaint();
+    };
+    connect(form, &ui::TuiForm::repaintRequested, this, changed);
+    if (page.document) connect(page.document, &ui::FormField::valueChanged, this, changed);
+    for (auto *field : page.fields) {
+        connect(field, &ui::FormField::valueChanged, this, changed);
+        connect(field, &ui::FormField::enabledChanged, this, changed);
+        connect(field, &ui::FormField::optionsChanged, this, changed);
+        connect(field, &ui::FormField::rangeChanged, this, changed);
+        connect(field, &ui::FormField::descriptionChanged, this, changed);
+        connect(field, &ui::FormField::inputInvalidChanged, this, changed);
+        connect(field, &ui::FormField::configErrorChanged, this, changed);
+        connect(field, &ui::FormField::labelChanged, this, changed);
+    }
     return new QWidget(gui->widgetStack);
 }
 
@@ -66,12 +107,12 @@ void TuiShell::configError(const QString &path)
 
 void TuiShell::setScanning(bool)
 {
-    renderCurrentPage();
-    refresh();
+    requestRepaint();
 }
 
 bool TuiShell::confirmRebootCountdown()
 {
+    ui::Context::TerminalModal dialog;
     constexpr int countdownSeconds = 5;
     int maxY = 0, maxX = 0;
     getmaxyx(stdscr, maxY, maxX);
@@ -145,107 +186,102 @@ int TuiShell::run()
     init_pair(2, COLOR_BLACK, COLOR_WHITE);
     init_pair(3, COLOR_YELLOW, COLOR_BLUE);
 
-    while (!exitRequested) {
-        renderCurrentPage();
-        refresh();
+    QSocketNotifier notifier(STDIN_FILENO, QSocketNotifier::Read);
+    input = &notifier;
+    connect(input, &QSocketNotifier::activated, this, [this] {
+        // Dispatch outside the notifier callback so nested process loops can service safe input.
+        input->setEnabled(false);
+        readTimer.start(0);
+    });
+    requestRepaint();
+    const int result = qApp->exec();
+    notifier.setEnabled(false);
+    input = nullptr;
+    readTimer.stop();
+    paintTimer.stop();
+    advanceTimer.stop();
+    spinner.stop();
+    endwin();
+    return result;
+}
 
-        if (processDeferredActions()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
-            continue;
-        }
-
-        timeout(-1);
-        int ch = getch();
-
-        if (ch == 27) {
-            // Standalone Esc - let the page handle it (close popups, exit fields, etc.)
-            handleInput(27);
-        } else if (ch == AltLeft) {
-            if (wizard.canGoBack()) {
-                handleInput(AltLeft);
-            }
-        } else if (ch == AltRight) {
-            if (wizard.canGoNext()) {
-                advance();
-            }
-        } else if (ch == KEY_MOUSE) {
-            MEVENT event;
-            if (getmouse(&event) == OK) {
-                // Check if click was on Previous or Next buttons in footer
-                int maxY, maxX;
-                getmaxyx(stdscr, maxY, maxX);
-                (void)maxX;
-
-                if (event.y == maxY - 1 && (event.bstate & (BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) {
-                    // Previous button is at columns 0-20: "[ Previous (Ctrl-P) ]"
-                    if (event.x >= 0 && event.x <= 20) {
-                        if (wizard.canGoBack()) {
-                            handleInput(AltLeft);
-                        }
-                    }
-                    // Next button is at columns 22-38: "[ Next (Ctrl-N) ]"
-                    else if (event.x >= 22 && event.x <= 38) {
-                        if (wizard.canGoNext()) {
-                            advance();
-                        }
-                    }
-                    // If not on buttons, pass to page-specific mouse handler
-                    else {
-                        handleMouse(event.y, event.x, event.bstate);
-                    }
-                } else {
-                    // Not in footer, pass to page-specific mouse handler
-                    handleMouse(event.y, event.x, event.bstate);
-                }
-            }
-        } else if (ch == 16) {
-            // Ctrl-P = Previous
-            if (wizard.canGoBack()) {
-                handleInput(AltLeft);
-            }
-        } else if (ch == 14) {
-            // Ctrl-N = Next
-            if (wizard.canGoNext()) {
-                advance();
-            }
-        } else {
-            handleInput(ch);
-        }
+void TuiShell::readInput()
+{
+    if (!input || modal || exitRequested) return;
+    input->setEnabled(true);
+    timeout(0);
+    const int key = getch();
+    timeout(-1); // Blocking dialogs own the terminal while dispatch runs.
+    if (key == ERR) {
+        pollfd terminal{STDIN_FILENO, POLLIN, 0};
+        if (poll(&terminal, 1, 0) > 0 && (terminal.revents & (POLLHUP | POLLERR | POLLNVAL)))
+            exitWizard(EXIT_FAILURE);
+        return;
     }
 
-    endwin();
-    return exitCode;
+    if (key == KEY_RESIZE) {
+        clearok(stdscr, TRUE);
+        requestRepaint();
+    } else if (inAction) {
+        // During installation the only interactive control is the restart checkbox.
+        // Consume mouse events even on other pages to keep the ncurses queue in sync.
+        if (key == KEY_MOUSE) {
+            MEVENT event;
+            if (getmouse(&event) == OK && wizard.getCurrentPage() == Step::TIPS)
+                handleMouse(event.y, event.x, event.bstate);
+        } else if (key == ' ' && wizard.getCurrentPage() == Step::TIPS) {
+            forms.value(Step::TIPS)->handleKey(key);
+        }
+    } else {
+        runAction([this, key] { dispatchKey(key); });
+    }
+    // Drain until ERR, yielding between keys for a newly focused editor or popup to paint.
+    if (!exitRequested && !modal) readTimer.start(0);
+}
+
+void TuiShell::dispatchKey(int key)
+{
+    if (key == AltLeft || key == 16) {
+        if (wizard.canGoBack()) handleInput(AltLeft);
+    } else if (key == AltRight || key == 14) {
+        if (wizard.canGoNext()) advance();
+    } else if (key == KEY_MOUSE) {
+        MEVENT event;
+        if (getmouse(&event) != OK || !(event.bstate & (BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) return;
+        if (event.y == LINES - 1 && event.x >= 0 && event.x <= 20) {
+            if (wizard.canGoBack()) handleInput(AltLeft);
+        } else if (event.y == LINES - 1 && event.x >= 22 && event.x <= 38) {
+            if (wizard.canGoNext()) advance();
+        } else {
+            handleMouse(event.y, event.x, event.bstate);
+        }
+    } else {
+        handleInput(key);
+    }
 }
 
 void TuiShell::switchPage(int next, const QString &)
 {
+    pendingAdvance = false;
+    advanceTimer.stop();
     if (next > Step::END) return;
+    if (next == Step::TIPS) spinner.start();
+    else spinner.stop();
+    requestRepaint();
     gui->widgetStack->setCurrentIndex(next);
-    renderCurrentPage();
-    refresh();
 }
 
 void TuiShell::deferAdvance(int step)
 {
-    if (step != Step::TIPS && step != Step::END && deferredPage < 0) deferredPage = step + 1;
+    pendingAdvance = step != Step::TIPS && step != Step::END;
+    if (pendingAdvance && !inAction && !modal) advanceTimer.start(0);
 }
 
 void TuiShell::exitWizard(int code)
 {
     exitRequested = true;
-    exitCode = code;
+    if (input) input->setEnabled(false);
     WizardShell::exitWizard(code);
-}
-
-bool TuiShell::processDeferredActions()
-{
-    if (deferredPage >= 0) {
-        const int target = deferredPage;
-        deferredPage = -1;
-        wizard.gotoPage(target);
-        return true;
-    }
-    return false;
 }
 
 void TuiShell::renderProgressBar()

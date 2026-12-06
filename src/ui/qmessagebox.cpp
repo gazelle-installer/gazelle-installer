@@ -44,6 +44,7 @@ QMessageBox::StandardButton QMessageBox::showMessageBox(QWidget* parent, Icon ic
         dialog.setDefaultButton(toQtButton(defaultButton));
         return fromQtButton(static_cast<::QMessageBox::StandardButton>(dialog.exec()));
     } else {
+        Context::TerminalModal modal;
         qtui::TMessageBox::Icon tuiIcon = qtui::TMessageBox::NoIcon;
         switch (icon) {
             case Information: tuiIcon = qtui::TMessageBox::Information; break;

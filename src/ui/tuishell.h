@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QMap>
+#include <QSocketNotifier>
+#include <QTimer>
 
 #include "wizardshell.h"
 
@@ -14,7 +16,7 @@ public:
     QWidget *dialogParent() const override { return nullptr; }
     bool graphical() const override { return false; }
     int run() override;
-    void start(std::function<void()> startup) override { startup(); }
+    void start(std::function<void()> startup) override;
     void setScanning(bool busy) override;
     void showError(int step, const ui::FormError &error) override;
     void configError(const QString &path) override;
@@ -32,11 +34,15 @@ private:
     QWidget *createPage(int step, const ui::FormPage &, const QtFactory &, const TuiFactory &) override;
     void handleMouse(int y, int x, int state);
     void renderProgressBar();
-    void pollProgress();
-    bool processDeferredActions();
+    void requestRepaint();
+    void readInput();
+    void dispatchKey(int key);
+    void runAction(const std::function<void()> &action);
+    void setModal(bool active);
     QMap<int, ui::TuiForm *> forms;
     int spinnerTick = 0;
-    int deferredPage = -1;
+    QSocketNotifier *input = nullptr; // Owned by run() for the lifetime of the event loop.
+    QTimer readTimer, paintTimer, advanceTimer, spinner;
+    bool inAction = false, modal = false, pendingAdvance = false;
     bool exitRequested = false;
-    int exitCode = 0;
 };

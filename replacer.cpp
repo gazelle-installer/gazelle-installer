@@ -279,6 +279,7 @@ bool Replacer::promptPass() noexcept
     cryptoPass.clear();
 
     if (ui::Context::isTUI()) {
+        ui::Context::TerminalModal modal;
         // TUI mode: use ncurses for password input
         const int dialogHeight = 8;
         const int dialogWidth = 50;

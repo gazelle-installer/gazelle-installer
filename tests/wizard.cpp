@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cstdio>
+#include <unistd.h>
 
 #include "autopart.h"
 #include "base.h"
@@ -496,6 +497,72 @@ static void checkPendingSwapSize(MInstall &window)
     if (window.getCurrentPage() != Step::SWAP || !window.canGoNext()) qFatal("Could not return to Swap");
 }
 
+// Use the same input descriptor for ncurses and the Qt socket notifier.
+static void sendTerminalKey(int fd, char key)
+{
+    if (write(fd, &key, 1) != 1) qFatal("Could not send terminal input");
+}
+
+static void checkTerminalNavigation(MInstall &window, TuiShell &shell, int fd)
+{
+    QObject lifetime;
+    bool edited = false;
+    auto *name = findField(window, Step::NETWORK, "ComputerName");
+    QObject::connect(name, &ui::FormField::valueChanged, &lifetime, [&] {
+        edited = true;
+        QEventLoop nested;
+        sendTerminalKey(fd, 14); // Ctrl-N while an editor's signal is still on the stack.
+        QTimer::singleShot(100, &nested, &QEventLoop::quit);
+        nested.exec();
+        if (window.getCurrentPage() != Step::NETWORK) qFatal("Nested input re-entered navigation");
+
+        QTimer::singleShot(0, &lifetime, [&] {
+            if (window.getCurrentPage() != Step::NETWORK) qFatal("Busy input was replayed");
+            sendTerminalKey(fd, 14); // The next ordinary input must still work.
+        });
+    });
+    auto *stack = window.findChild<QStackedWidget *>("widgetStack");
+    QObject::connect(stack, &QStackedWidget::currentChanged, &lifetime, [&](int page) {
+        if (page != Step::LOCALIZATION || !edited) qFatal("Unexpected notifier-driven navigation");
+        shell.exitWizard(37);
+    });
+    QTimer::singleShot(3000, &lifetime, [] { qFatal("Terminal input timed out"); });
+    sendTerminalKey(fd, 'z');
+    if (shell.run() != 37) qFatal("Terminal event loop lost its exit code");
+}
+
+static void checkTerminalProgress(MInstall &window, TuiShell &shell, int fd)
+{
+    QObject lifetime;
+    auto *restart = findField(window, Step::TIPS, "Restart");
+    const bool initial = restart->value().toBool();
+    auto *stack = window.findChild<QStackedWidget *>("widgetStack");
+    QObject::connect(stack, &QStackedWidget::currentChanged, &lifetime, [&](int page) {
+        if (page == Step::END) {
+            shell.exitWizard(0);
+            return;
+        }
+        if (page != Step::TIPS) qFatal("Unexpected page during install");
+        // Hold the pretend install on Tips long enough for real timer and input delivery.
+        QEventLoop nested;
+        QSet<char> frames;
+        QTimer sample;
+        QObject::connect(&sample, &QTimer::timeout, &nested, [&] {
+            if ((mvinch(3, 2) & A_CHARTEXT) == '[')
+                frames.insert(char(mvinch(3, 3) & A_CHARTEXT));
+        });
+        sample.start(20);
+        QTimer::singleShot(30, &nested, [&] { sendTerminalKey(fd, ' '); });
+        QTimer::singleShot(350, &nested, &QEventLoop::quit);
+        nested.exec();
+        if (frames.size() < 2 || restart->value().toBool() == initial)
+            qFatal("Spinner or restart checkbox did not respond during install");
+    });
+    QTimer::singleShot(3000, &lifetime, [] { qFatal("Terminal install timed out"); });
+    sendTerminalKey(fd, 14);
+    if (shell.run() != 0 || window.getCurrentPage() != Step::END) qFatal("Terminal install did not finish");
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -524,9 +591,12 @@ int main(int argc, char **argv)
 
     FILE *terminal = nullptr;
     SCREEN *screen = nullptr;
+    int keys[2] = {-1, -1};
     if (tui) {
         terminal = std::tmpfile();
-        if (!terminal || !(screen = newterm("xterm", terminal, terminal))) qFatal("Could not open test terminal");
+        if (pipe(keys) || dup2(keys[0], STDIN_FILENO) < 0) qFatal("Could not connect terminal input");
+        close(keys[0]);
+        if (!terminal || !(screen = newterm("xterm", terminal, stdin))) qFatal("Could not open test terminal");
         ui::Context::forceTUI();
         if (mode == "regular") checkTuiTreeTable();
     }
@@ -536,10 +606,9 @@ int main(int argc, char **argv)
         MIni defaults({}, MIni::ReadOnly);
         if (!tui && mode == "regular") checkBootHost(defaults, parser);
         MInstall window(defaults, parser, temp.filePath("settings.conf"));
-        if (!tui) {
-            window.show();
-            app.processEvents();
-        }
+        if (!tui) window.show();
+        app.processEvents(); // Both shells start the wizard on the event loop.
+        if (tui) app.processEvents(); // Paint the initial terminal page.
         auto *stack = window.findChild<QStackedWidget *>("widgetStack");
         const auto names = Wizard::pageNames();
         if (!stack || stack->count() != names.size()) qFatal("Incomplete wizard page registration");
@@ -578,13 +647,16 @@ int main(int argc, char **argv)
             if (tui) {
                 if (!window.canGoNext()) qFatal("Next disabled on %s", qPrintable(stack->currentWidget()->objectName()));
                 terminalShell->advance();
+                app.processEvents();
             } else {
                 window.findChild<QPushButton *>("pushNext")->click();
             }
         };
         auto back = [&] {
-            if (tui) terminalShell->handleInput(TuiShell::AltLeft);
-            else window.findChild<QPushButton *>("pushBack")->click();
+            if (tui) {
+                terminalShell->handleInput(TuiShell::AltLeft);
+                app.processEvents();
+            } else window.findChild<QPushButton *>("pushBack")->click();
         };
 
         const Step start = mode == "oobe" ? Step::TERMS : Step::SWAP;
@@ -592,7 +664,8 @@ int main(int argc, char **argv)
         if (mode == "regular") checkCountdownCancel(window, tui);
         if (tui && mode == "regular") checkPendingSwapSize(window);
         QObject::connect(stack, &QStackedWidget::currentChanged, &window, [&](int page) { visited << page; });
-        next();
+        if (tui && mode == "oem") checkTerminalProgress(window, *terminalShell, keys[1]);
+        else next();
         if (mode == "oem") {
             if (visited.isEmpty() || visited.first() != Step::TIPS)
                 qFatal("OEM installation must advance directly from Swap to Tips");
@@ -634,11 +707,13 @@ int main(int argc, char **argv)
             expect(Step::NETWORK);
             if (!tui && mode == "regular") checkQtLiveNext(window);
         }
+        if (tui && mode == "regular") checkTerminalNavigation(window, *terminalShell, keys[1]);
         WizardRouteTest::run(window, mode, tui);
     }
     if (screen) {
         endwin();
         delscreen(screen);
         std::fclose(terminal);
+        close(keys[1]);
     }
 }

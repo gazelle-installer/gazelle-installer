@@ -26,11 +26,23 @@ public:
     // Force TUI mode (for --tui flag)
     static void forceTUI();
 
+    // Give a blocking terminal dialog exclusive ownership of input and drawing.
+    class TerminalModal {
+    public:
+        TerminalModal();
+        ~TerminalModal();
+        Q_DISABLE_COPY_MOVE(TerminalModal)
+    };
+
+signals:
+    void terminalModalChanged(bool active);
+
 private:
     Context();
     ~Context() override;
 
     Mode m_mode;
+    int modalDepth = 0;
 
     static Context* s_instance;
 };

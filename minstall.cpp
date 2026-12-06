@@ -791,8 +791,8 @@ void MInstall::switchPage(int next, Navigation navigation) noexcept
         return;
     }
 
-    qApp->processEvents();
     if (shell->graphical()) {
+        qApp->processEvents();
         if (!modeOOBE && next != Step::TIPS) ixTipStart = ixTip;
         const QString *help = form != forms.cend() && (next != Step::SPLASH || phase <= PH_READY)
             ? &form->page->help : nullptr;

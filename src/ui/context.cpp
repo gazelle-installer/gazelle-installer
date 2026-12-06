@@ -55,4 +55,16 @@ void Context::forceTUI()
     setMode(TUI);
 }
 
+Context::TerminalModal::TerminalModal()
+{
+    auto *context = Context::instance();
+    if (++context->modalDepth == 1) emit context->terminalModalChanged(true);
+}
+
+Context::TerminalModal::~TerminalModal()
+{
+    auto *context = Context::instance();
+    if (--context->modalDepth == 0) emit context->terminalModalChanged(false);
+}
+
 } // namespace ui
