@@ -39,7 +39,8 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
             edit->setPlaceholderText(field->placeholder);
             connect(edit, &::QLineEdit::textChanged, field, &FormField::setValue);
             connect(field, &FormField::valueChanged, edit, [edit](const QVariant &value) {
-                edit->setText(value.toString());
+                const QString text = value.toString();
+                if (edit->text() != text) edit->setText(text);
             });
             rows->addRow(field->label, edit);
             rows->labelForField(edit)->setEnabled(field->enabled);

@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "qtui/tcheckbox.h"
 #include "qtui/tlineedit.h"
 #include "tuiform.h"
@@ -91,6 +92,9 @@ void TuiForm::render()
     if (!message.isEmpty()) {
         const int errorRow = rows.isEmpty() ? firstRow : firstRow + rows.last().line - scroll + 2;
         mvaddstr(qMin(LINES - 2, errorRow), 2, message.toUtf8().constData());
+    } else if (focused >= 0 && LINES - 2 >= firstRow && COLS > 3) {
+        const QString hint = QCoreApplication::translate("TuiForm", "TAB to switch fields, SPACE to toggle, ENTER to continue");
+        mvaddnstr(LINES - 2, 2, hint.toUtf8().constData(), COLS - 3);
     }
     if (editingText()) rows[focused].edit->showCursor();
     else curs_set(0);
