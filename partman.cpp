@@ -997,12 +997,13 @@ void PartMan::partMenuUnlock(Device *part)
 void PartMan::partMenuLock(Device *volume)
 {
     qApp->setOverrideCursor(QCursor(Qt::WaitCursor));
-    bool ok = false;
+    bool ok;
     {
         WizardHost::BusyScope busy(host);
         // Find the associated partition and decrement its reference count if found.
         Device *origin = volume->origin;
-        if (crypto.close(volume)) {
+        ok = crypto.close(volume);
+        if (ok) {
             // Notify that the former parent may not have any unlocked children.
             if (origin) notifyChange(origin);
         }
