@@ -84,7 +84,6 @@ private:
     int tui_focusEncryption = 0;
     QString tui_encryptionError;
     QString tui_userError;
-    QString tui_oldHomeError;
     bool tui_confirmEmptyUserPass = false;
     bool tui_confirmEmptyRootPass = false;
     int tui_focusBoot = 0;
@@ -92,7 +91,6 @@ private:
     int tui_focusSwap = 0;
     int tui_focusLocalization = 0;
     int tui_focusUserAccounts = 0;
-    int tui_focusOldHome = 0;
     enum Phase {
         PH_STARTUP = -1, // Must be less than Ready. -1 for log cosmetics.
         PH_READY, // Must be less than all install phases. 0 for log cosmetics.
@@ -176,13 +174,6 @@ private:
     class ui::QLineEdit *tui_textRootPass2 = nullptr;
     class ui::QCheckBox *tui_checkSaveDesktop = nullptr;
     class ui::QCheckBox *tui_checkCopyLiveUsb = nullptr;
-
-    // TUI wrapper widgets for pageOldHome
-    class ui::QLabel *tui_labelOldHomeTitle = nullptr;
-    class ui::QLabel *tui_labelOldHomeInfo = nullptr;
-    class ui::QRadioButton *tui_radioOldHomeUse = nullptr;
-    class ui::QRadioButton *tui_radioOldHomeSave = nullptr;
-    class ui::QRadioButton *tui_radioOldHomeDelete = nullptr;
 
     // TUI wrapper widgets for pageTips
     class ui::QLabel *tui_labelTipsTitle = nullptr;
@@ -339,7 +330,6 @@ private:
     void setupPageInstallationTUI() noexcept;
     void setupPageConfirmTUI() noexcept;
     void setupPageUserAccountsTUI() noexcept;
-    void setupPageOldHomeTUI() noexcept;
     void setupPageTipsTUI() noexcept;
     void setupPageBootTUI() noexcept;
     void setupPageLocalizationTUI() noexcept;
@@ -355,7 +345,6 @@ private:
     void renderPageInstallation() noexcept;
     void renderPageConfirm() noexcept;
     void renderPageUserAccounts() noexcept;
-    void renderPageOldHome() noexcept;
     void renderPageTips() noexcept;
     void renderPageBoot() noexcept;
     void renderPageLocalization() noexcept;

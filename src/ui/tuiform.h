@@ -5,6 +5,7 @@
 namespace qtui {
 class TLineEdit;
 class TCheckBox;
+class TRadioButton;
 }
 
 namespace ui {
@@ -28,9 +29,12 @@ private:
         bool visible = false;
         qtui::TLineEdit *edit = nullptr;
         qtui::TCheckBox *check = nullptr;
+        qtui::TRadioButton *radio = nullptr;
+        int choice = -1;
     };
     QString title;
     QString emptyMessage;
+    std::function<QString()> introduction;
     int scroll = 0;
     QList<Row> rows;
     int focused = -1;

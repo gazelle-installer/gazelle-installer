@@ -42,12 +42,12 @@ public:
     void beginServiceSelection();
     void cancelServiceSelection();
     void setService(const QString &service, bool enabled) const;
+    const ui::FormPage &oldHomePage() const { return oldHome; }
     const ui::FormPage &networkPage() const { return network; }
     ui::FormError validateNetwork();
     QWidget *validateUserInfo(bool automatic) const noexcept;
     // Slots
     void userPassValidationChanged() const noexcept;
-    void oldHomeToggled() const noexcept;
 
 private:
     class MProcess &proc;
@@ -59,6 +59,8 @@ private:
     ui::FormField workgroup;
     ui::FormPage network;
     ui::FormPage services;
+    ui::FormField oldHomeAction;
+    ui::FormPage oldHome;
     QHash<QString, bool> serviceSelectionOnEntry;
     bool haveSamba = false;
     bool oem = false;

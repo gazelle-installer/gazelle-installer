@@ -3,10 +3,16 @@
 #include <QList>
 #include <QObject>
 #include <QVariant>
+#include <functional>
 
 class MSettings;
 
 namespace ui {
+
+struct FormChoice {
+    QString value;
+    QString label;
+};
 
 class FormField : public QObject
 {
@@ -15,6 +21,8 @@ class FormField : public QObject
 public:
     FormField(const QString &key, const QString &label, const QString &text, const QString &placeholder = {});
     FormField(const QString &key, const QString &label, bool checked);
+    FormField(const QString &key, const QString &label, QList<FormChoice> choices);
+    const QList<FormChoice> choices;
     const QString key;
     const QString label;
     const QString placeholder;
@@ -39,6 +47,9 @@ struct FormPage {
     QStringList checkListColumns{};
     QString emptyMessage{};
     QString nextLabel{};
+    std::function<QString()> introduction{};
+
+    const FormField *missingChoice() const;
 
     void manageConfig(MSettings &config) const;
 };

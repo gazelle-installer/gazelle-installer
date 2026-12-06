@@ -1,16 +1,33 @@
 #include <QCoreApplication>
 #include "qtui/tcheckbox.h"
 #include "qtui/tlineedit.h"
+#include "qtui/tradiobutton.h"
 #include "tuiform.h"
 #include <ncurses.h>
 
 namespace ui {
 
 TuiForm::TuiForm(const FormPage &page, QObject *parent)
-    : QObject(parent), title(page.title), emptyMessage(page.emptyMessage)
+    : QObject(parent), title(page.title), emptyMessage(page.emptyMessage), introduction(page.introduction)
 {
     int line = 0;
     for (FormField *field : page.fields) {
+        if (!field->choices.isEmpty()) {
+            ++line; // Leave room for the question above the first option.
+            for (int i = 0; i < field->choices.size(); ++i) {
+                Row row{field, line++, i == 0};
+                row.choice = i;
+                row.radio = new qtui::TRadioButton();
+                row.radio->setParent(this);
+                row.radio->setEnabled(field->enabled);
+                row.radio->show();
+                connect(row.radio, &qtui::TRadioButton::clicked, field, [field, i] {
+                    field->setValue(field->choices.at(i).value);
+                });
+                rows.append(row);
+            }
+            continue;
+        }
         const bool startsGroup = !field->group.isEmpty() && (rows.isEmpty() || field->group != rows.last().field->group);
         if (startsGroup) ++line;
         Row row{field, line, startsGroup};
@@ -46,6 +63,7 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
 void TuiForm::render()
 {
     mvaddstr(2, 2, title.toUtf8().constData());
+    if (introduction) mvaddstr(3, 2, introduction().left(qMax(0, COLS - 3)).toUtf8().constData());
     int labelWidth = 0;
     for (const Row &row : rows) {
         if (row.edit) labelWidth = qMax(labelWidth, int(row.field->label.size()));
@@ -66,7 +84,8 @@ void TuiForm::render()
         const int y = firstRow + row.line - scroll;
         if (row.startsGroup && y - 1 >= firstRow && y - 1 <= lastRow) {
             attron(A_BOLD);
-            mvaddstr(y - 1, 2, row.field->group.toUtf8().constData());
+            const QString &heading = row.radio ? row.field->label : row.field->group;
+            mvaddstr(y - 1, 2, heading.left(qMax(0, COLS - 3)).toUtf8().constData());
             attroff(A_BOLD);
         }
         row.visible = y >= firstRow && y <= lastRow;
@@ -78,6 +97,13 @@ void TuiForm::render()
             row.edit->setWidth(qBound(1, COLS - column - 3, 30));
             row.edit->setFocus(i == focused);
             row.edit->render();
+        } else if (row.radio) {
+            const FormChoice &choice = row.field->choices.at(row.choice);
+            row.radio->setText(choice.label.left(qMax(0, COLS - 7)));
+            row.radio->setChecked(row.field->value().toString() == choice.value);
+            row.radio->setFocus(i == focused);
+            row.radio->setPosition(y, 2);
+            row.radio->render();
         } else {
             const int x = row.field->group.isEmpty() ? 2 : 4;
             QString label = row.field->label;
@@ -124,6 +150,7 @@ void TuiForm::handleKey(int key)
     if (key == '\t' || key == KEY_DOWN || (key == 27 && editingText())) moveFocus(1);
     else if (key == KEY_BTAB || key == KEY_UP) moveFocus(-1);
     else if (editingText()) rows[focused].edit->handleKey(key);
+    else if (focused >= 0 && rows[focused].radio) rows[focused].radio->handleKey(key);
     else if (focused >= 0) rows[focused].check->handleKey(key);
 }
 
@@ -132,7 +159,8 @@ void TuiForm::handleMouse(int y, int x)
     for (int i = 0; i < rows.size(); ++i) {
         const Row &row = rows[i];
         if (!row.visible) continue;
-        if (row.edit ? row.edit->handleMouse(y, x) : row.check->handleMouse(y, x)) {
+        if ((row.edit && row.edit->handleMouse(y, x)) || (row.check && row.check->handleMouse(y, x))
+            || (row.radio && row.radio->handleMouse(y, x))) {
             focused = i;
             clearError();
             return;
@@ -144,7 +172,10 @@ void TuiForm::showError(const FormError &error)
 {
     message = error.message;
     for (int i = 0; i < rows.size(); ++i) {
-        if (rows[i].field == error.field) focused = i;
+        if (rows[i].field == error.field) {
+            focused = i;
+            break;
+        }
     }
 }
 

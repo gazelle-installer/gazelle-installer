@@ -1773,75 +1773,6 @@ QSlider::handle:horizontal:disabled {
            </item>
           </layout>
          </widget>
-         <widget class="QWidget" name="pageOldHome">
-          <layout class="QVBoxLayout">
-           <property name="leftMargin">
-            <number>0</number>
-           </property>
-           <property name="topMargin">
-            <number>0</number>
-           </property>
-           <property name="rightMargin">
-            <number>0</number>
-           </property>
-           <property name="bottomMargin">
-            <number>0</number>
-           </property>
-           <item>
-            <widget class="QGroupBox" name="boxOldHome">
-             <property name="title">
-              <string>Existing Home Directory</string>
-             </property>
-             <layout class="QVBoxLayout">
-              <item>
-               <widget class="QLabel" name="labelOldHome"/>
-              </item>
-              <item>
-               <widget class="QLabel" name="labelOldHome2">
-                <property name="text">
-                 <string>What would you like to do with the old directory?</string>
-                </property>
-               </widget>
-              </item>
-              <item>
-               <widget class="QRadioButton" name="radioOldHomeUse">
-                <property name="text">
-                 <string>Re-use it for this installation</string>
-                </property>
-               </widget>
-              </item>
-              <item>
-               <widget class="QRadioButton" name="radioOldHomeSave">
-                <property name="text">
-                 <string>Rename it and create a new directory</string>
-                </property>
-               </widget>
-              </item>
-              <item>
-               <widget class="QRadioButton" name="radioOldHomeDelete">
-                <property name="text">
-                 <string>Delete it and create a new directory</string>
-                </property>
-               </widget>
-              </item>
-             </layout>
-            </widget>
-           </item>
-           <item>
-            <spacer>
-             <property name="orientation">
-              <enum>Qt::Orientation::Vertical</enum>
-             </property>
-             <property name="sizeHint" stdset="0">
-              <size>
-               <width>0</width>
-               <height>0</height>
-              </size>
-             </property>
-            </spacer>
-           </item>
-          </layout>
-         </widget>
          <widget class="QGroupBox" name="boxTips">
           <property name="title">
            <string>Tips</string>
@@ -1991,9 +1922,6 @@ QSlider::handle:horizontal:disabled {
   <tabstop>textHelp</tabstop>
   <tabstop>listLog</tabstop>
   <tabstop>comboTimeArea</tabstop>
-  <tabstop>radioOldHomeUse</tabstop>
-  <tabstop>radioOldHomeSave</tabstop>
-  <tabstop>radioOldHomeDelete</tabstop>
   <tabstop>checkExitReboot</tabstop>
  </tabstops>
  <resources>

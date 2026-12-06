@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <utility>
 #include "formpage.h"
 #include "msettings.h"
 
@@ -13,6 +15,19 @@ FormField::FormField(const QString &key, const QString &label, bool checked)
 {
 }
 
+FormField::FormField(const QString &key, const QString &label, QList<FormChoice> options)
+    : choices(std::move(options)), key(key), label(label), current(QString())
+{
+}
+
+const FormField *FormPage::missingChoice() const
+{
+    for (const FormField *field : fields) {
+        if (field->enabled && !field->choices.isEmpty() && field->value().toString().isEmpty()) return field;
+    }
+    return nullptr;
+}
+
 void FormField::setValue(const QVariant &value)
 {
     Q_ASSERT(value.metaType() == current.metaType());
@@ -25,7 +40,23 @@ void FormField::setValue(const QVariant &value)
 void FormPage::manageConfig(MSettings &config) const
 {
     for (FormField *field : fields) {
-        if (field->isCheckBox()) {
+        if (!field->choices.isEmpty()) {
+            const QString selected = field->value().toString();
+            if (config.isSave()) {
+                if (!selected.isEmpty()) config.setString(field->key, selected);
+            } else if (config.contains(field->key)) {
+                const QString value = config.getString(field->key);
+                const auto match = std::find_if(field->choices.cbegin(), field->choices.cend(), [&](const FormChoice &choice) {
+                    return value.compare(choice.value, Qt::CaseInsensitive) == 0;
+                });
+                if (match == field->choices.cend()) {
+                    field->setValue(QString());
+                    config.markBadWidget(nullptr);
+                } else {
+                    field->setValue(match->value);
+                }
+            }
+        } else if (field->isCheckBox()) {
             const bool checked = field->value().toBool();
             if (config.isSave()) config.setBoolean(field->key, checked);
             else {

@@ -31,7 +31,7 @@ The installer source code is stored in a version control repository that uses br
 
 ### Adding a wizard page
 
-Network and Services are defined in the OOBE module. To change one, edit its
+Network, Services, and Existing Home Directory are defined in the OOBE module. To change one, edit its
 `ui::FormPage` and fields in `oobe.cpp`. Both frontends use the field order,
 labels, and values from that definition. Keep existing config keys stable.
 

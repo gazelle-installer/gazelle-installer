@@ -160,7 +160,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
         setupPageSwapTUI();
         setupPageLocalizationTUI();
         setupPageUserAccountsTUI();
-        setupPageOldHomeTUI();
         setupPageTipsTUI();
         setupPageEndTUI();
     }
@@ -308,6 +307,9 @@ bool MInstall::canGoNext() const noexcept
         return false;
     }
 
+    const auto form = forms.constFind(currentPageIndex);
+    if (form != forms.cend()) return !form->page->missingChoice();
+
     switch (currentPageIndex) {
     case Step::ENCRYPTION:
         // Can't proceed without valid encryption
@@ -343,19 +345,6 @@ bool MInstall::canGoNext() const noexcept
             }
         }
         return true;
-
-    case Step::OLDHOME:
-        // Check if an old home option is selected
-        if (gui.radioOldHomeUse && gui.radioOldHomeUse->isChecked()) {
-            return true;
-        }
-        if (gui.radioOldHomeSave && gui.radioOldHomeSave->isChecked()) {
-            return true;
-        }
-        if (gui.radioOldHomeDelete && gui.radioOldHomeDelete->isChecked()) {
-            return true;
-        }
-        return false;
 
     case Step::END:
         // Can't proceed past the end
@@ -520,6 +509,13 @@ void MInstall::registerPages()
                 if (next < Step::NETWORK) return modeOOBE ? Step::TERMS : Step::SWAP;
                 return next;
             }
+        }},
+        {Step::OLDHOME, {
+            .page = &oobe->oldHomePage(),
+            .onLeave = [this](int next) -> int {
+                if (next < Step::OLDHOME && !pretend && oobe->haveSnapshotUserAccounts) return Step::LOCALIZATION;
+                return next;
+            }
         }}
     };
 
@@ -532,6 +528,13 @@ void MInstall::registerPages()
         } else {
             it->gui = new ui::QtForm(*it->page, gui.widgetStack);
             widget = it->gui;
+            for (const ui::FormField *field : it->page->fields) {
+                if (!field->choices.isEmpty()) {
+                    connect(field, &ui::FormField::valueChanged, this, [this, step = it.key(), page = it->page] {
+                        if (currentPageIndex == step) gui.pushNext->setEnabled(!page->missingChoice());
+                    });
+                }
+            }
         }
         QString name = Wizard::pageNames().at(it.key());
         name[0] = name[0].toUpper();
@@ -1024,8 +1027,13 @@ int MInstall::showPage(int curr, int next) noexcept
         }
         gui.boxMain->unsetCursor();
     } else if (const auto form = forms.constFind(curr); form != forms.cend()) {
-        if (next > curr && form->validate) {
-            const ui::FormError error = form->validate();
+        if (next > curr) {
+            ui::FormError error;
+            if (const auto *field = form->page->missingChoice()) {
+                error = {field, tr("Please select an option to continue."), {}};
+            } else if (form->validate) {
+                error = form->validate();
+            }
             if (error.field) {
                 if (form->tui) {
                     form->tui->showError(error);
@@ -1199,12 +1207,6 @@ int MInstall::showPage(int curr, int next) noexcept
         // Check for pre-existing /home directory, see if user directory already exists.
         haveOldHome = base && base->homes.contains(gui.textUserName->text());
         if (!haveOldHome) return Step::TIPS; // Skip pageOldHome
-        const QString &str = tr("The home directory for %1 already exists.");
-        gui.labelOldHome->setText(str.arg(gui.textUserName->text()));
-    } else if (curr == Step::OLDHOME && next < curr) { // Backward
-        if (!pretend && oobe && oobe->haveSnapshotUserAccounts) {
-            return Step::LOCALIZATION; // Skip pageUserAccounts and pageOldHome
-        }
     } else if (curr == Step::TIPS && next < curr) { // Backward
         if (oem) {
             return Step::SWAP;
@@ -1237,7 +1239,10 @@ void MInstall::pageDisplayed(int next) noexcept
     // GUI-specific help text and widget updates
     if (ui::Context::isGUI()) {
     const auto form = forms.constFind(next);
-    if (form != forms.cend()) gui.textHelp->setText(form->page->help);
+    if (form != forms.cend()) {
+        gui.textHelp->setText(form->page->help);
+        enableNext = !form->page->missingChoice();
+    }
     switch (next) {
     case Step::SPLASH:
         if (phase > PH_READY) break;
@@ -1455,50 +1460,6 @@ void MInstall::pageDisplayed(int next) noexcept
         }
         break;
 
-    case Step::OLDHOME:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Old Home Directory") + "</b><br/>"_L1
-            + tr("A home directory already exists for the user name you have chosen."
-                " This screen allows you to choose what happens to this directory.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Re-use it for this installation") + "</b><br/>"_L1
-            + tr("The old home directory will be used for this user account."
-                " This is a good choice when upgrading, and your files and settings will be readily available.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Rename it and create a new directory") + "</b><br/>"_L1
-            + tr("A new home directory will be created for the user, but the old home directory will be renamed."
-                " Your files and settings will not be immediately visible in the new installation, but can be accessed using the renamed directory.") + "</p>"_L1
-            "<p>"_L1 + tr("The old directory will have a number at the end of it, depending on how many times the directory has been renamed before.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Delete it and create a new directory") + "</b><br/>"_L1
-            + tr("The old home directory will be deleted, and a new one will be created from scratch.") + "<br/>"_L1
-            "<b>"_L1 + tr("Warning") + "</b>: "_L1
-            + tr("All files and settings will be deleted permanently if this option is selected."
-                " Your chances of recovering them are low.") + "</p>"_L1);
-        // disable the Next button if none of the old home options are selected
-        oobe->oldHomeToggled();
-        // if the Next button is disabled, avoid enabling both Back and Next at the end
-        if (!gui.pushNext->isEnabled()) {
-            enableBack = true;
-            enableNext = false;
-        }
-        break;
-
-    case Step::TIPS:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Installation in Progress") + "</b><br/>"_L1
-            + tr("%1 is installing. For a fresh install, this will probably take 3-20 minutes, depending on the speed of your system and the size of any partitions you are reformatting.").arg(PROJECTNAME)
-            + "</p><p>"_L1
-            + tr("If you click the Abort button, the installation will be stopped as soon as possible.")
-            + "</p><p>"_L1
-            + "<b>"_L1 + tr("Change settings while you wait") + "</b><br/>"_L1
-            + tr("While %1 is being installed, you can click on the <b>Next</b> or <b>Back</b> buttons to enter other information required for the installation.").arg(PROJECTNAME)
-            + "</p><p>"_L1
-            + tr("Complete these steps at your own pace. The installer will wait for your input if necessary.")
-            + "</p>"_L1);
-        if (ui::Context::isGUI() && gui.checkExitReboot->isHidden()) {
-            gui.checkExitReboot->setText(tr("Automatically restart when the installation is done"));
-            gui.boxTips->layout()->addWidget(gui.checkExitReboot);
-            gui.checkExitReboot->show();
-        }
-        enableNext = false;
-        break;
-
     case Step::END:
         gui.pushClose->setEnabled(false);
         gui.textHelp->setText("<p><b>"_L1 + tr("Congratulations!") + "</b><br/>"_L1
@@ -1530,7 +1491,7 @@ void MInstall::gotoPage(int next) noexcept
     int curr = ui::Context::isGUI() ? gui.widgetStack->currentIndex() : currentPageIndex;
     next = showPage(curr, next);
 
-    if (oobe && !configurationLoaded && next >= Step::SERVICES && next <= Step::LOCALIZATION) {
+    if (oobe && !configurationLoaded && next >= Step::SERVICES && next <= Step::OLDHOME) {
         loadConfig(2);
     }
     if (auto *form = terminalForm(curr); form && curr != next) form->clearError();
@@ -2634,50 +2595,6 @@ void MInstall::setupPageUserAccountsTUI() noexcept
     tui_userError.clear();
     tui_confirmEmptyUserPass = false;
     tui_confirmEmptyRootPass = false;
-}
-
-void MInstall::setupPageOldHomeTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageOldHome...";
-
-    // Title label
-    tui_labelOldHomeTitle = new ui::QLabel();
-    tui_labelOldHomeTitle->setPosition(2, 2);
-    tui_labelOldHomeTitle->setText(tr("Old Home Directory"));
-    tui_labelOldHomeTitle->show();
-
-    // Info label explaining the situation
-    tui_labelOldHomeInfo = new ui::QLabel();
-    tui_labelOldHomeInfo->setPosition(4, 2);
-    tui_labelOldHomeInfo->setText(tr("A home directory already exists for this user name.\nChoose what to do with it:"));
-    tui_labelOldHomeInfo->show();
-
-    // Radio button: Re-use existing home
-    tui_radioOldHomeUse = new ui::QRadioButton();
-    tui_radioOldHomeUse->setPosition(7, 2);
-    tui_radioOldHomeUse->setText(tr("Re-use it for this installation"));
-    tui_radioOldHomeUse->setChecked(gui.radioOldHomeUse->isChecked());
-    tui_radioOldHomeUse->show();
-
-    // Radio button: Rename and create new
-    tui_radioOldHomeSave = new ui::QRadioButton();
-    tui_radioOldHomeSave->setPosition(8, 2);
-    tui_radioOldHomeSave->setText(tr("Rename it and create a new directory"));
-    tui_radioOldHomeSave->setChecked(gui.radioOldHomeSave->isChecked());
-    tui_radioOldHomeSave->show();
-
-    // Radio button: Delete and create new
-    tui_radioOldHomeDelete = new ui::QRadioButton();
-    tui_radioOldHomeDelete->setPosition(9, 2);
-    tui_radioOldHomeDelete->setText(tr("Delete it and create a new directory"));
-    tui_radioOldHomeDelete->setChecked(gui.radioOldHomeDelete->isChecked());
-    tui_radioOldHomeDelete->show();
-
-    tui_oldHomeError.clear();
 }
 
 void MInstall::setupPageTipsTUI() noexcept
@@ -3948,60 +3865,6 @@ void MInstall::renderPageUserAccounts() noexcept
     mvprintw(21, 2, "TAB to switch fields, SPACE to toggle, ENTER for next field/continue");
 }
 
-void MInstall::renderPageOldHome() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    // Render title
-    if (tui_labelOldHomeTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelOldHomeTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Render info
-    if (tui_labelOldHomeInfo) {
-        if (!gui.labelOldHome->text().isEmpty()) {
-            tui_labelOldHomeInfo->setText(gui.labelOldHome->text());
-        }
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelOldHomeInfo->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Render radio buttons
-    if (tui_radioOldHomeUse) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeUse->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_radioOldHomeSave) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeSave->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_radioOldHomeDelete) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeDelete->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Instructions
-    if (!tui_oldHomeError.isEmpty()) {
-        mvprintw(11, 2, "%s", tui_oldHomeError.toUtf8().constData());
-    }
-    mvprintw(12, 2, "UP/DOWN to navigate, SPACE to select, ENTER to continue");
-}
-
 void MInstall::renderPageTips() noexcept
 {
     if (!ui::Context::isTUI()) {
@@ -4100,8 +3963,6 @@ void MInstall::renderCurrentPage() noexcept
         renderPageLocalization();
     } else if (currentPageIndex == Step::USER) {
         renderPageUserAccounts();
-    } else if (currentPageIndex == Step::OLDHOME) {
-        renderPageOldHome();
     } else if (currentPageIndex == Step::TIPS) {
         renderPageTips();
     } else if (currentPageIndex == Step::END) {
@@ -5488,60 +5349,6 @@ void MInstall::handleInput(int key) noexcept
         if (autoLogin) autoLogin->setFocus(tui_focusUserAccounts == 6);
         if (saveDesktop) saveDesktop->setFocus(tui_focusUserAccounts == 7);
         if (copyLiveUsb) copyLiveUsb->setFocus(tui_focusUserAccounts == 8);
-    } else if (currentPageIndex == Step::OLDHOME) {
-        // pageOldHome: UP/DOWN to navigate, SPACE to select
-        qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
-
-        if (tui_radioOldHomeUse) {
-            radios[0] = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeUse->tuiWidget());
-        }
-        if (tui_radioOldHomeSave) {
-            radios[1] = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeSave->tuiWidget());
-        }
-        if (tui_radioOldHomeDelete) {
-            radios[2] = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeDelete->tuiWidget());
-        }
-
-        if (key != '\n' && key != KEY_ENTER && key != TUI_KEY_ALT_LEFT) {
-            tui_oldHomeError.clear();
-        }
-
-        if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
-            gotoPage(Step::USER);
-            return;
-        } else if (key == KEY_UP && tui_focusOldHome > 0) {
-            tui_focusOldHome--;
-        } else if (key == KEY_DOWN && tui_focusOldHome < 2) {
-            tui_focusOldHome++;
-        } else if (key == ' ') {
-            // Space selects the current radio button
-            if (radios[tui_focusOldHome]) {
-                radios[tui_focusOldHome]->setChecked(true);
-                // Sync to GUI
-                if (tui_focusOldHome == 0) {
-                    gui.radioOldHomeUse->setChecked(true);
-                } else if (tui_focusOldHome == 1) {
-                    gui.radioOldHomeSave->setChecked(true);
-                } else if (tui_focusOldHome == 2) {
-                    gui.radioOldHomeDelete->setChecked(true);
-                }
-            }
-        } else if (key == '\n' || key == KEY_ENTER) {
-            if (!gui.radioOldHomeUse->isChecked()
-                && !gui.radioOldHomeSave->isChecked()
-                && !gui.radioOldHomeDelete->isChecked()) {
-                tui_oldHomeError = tr("Please select an option to continue.");
-            } else {
-                gotoPage(currentPageIndex + 1);
-            }
-        }
-
-        // Update focus display
-        for (int i = 0; i < 3; ++i) {
-            if (radios[i]) {
-                radios[i]->setFocus(i == tui_focusOldHome);
-            }
-        }
     } else if (currentPageIndex == Step::TIPS) {
         // pageTips: Allow toggling reboot checkbox during installation
         qtui::TCheckBox* rebootCheck = tui_checkTipsReboot
@@ -6096,34 +5903,5 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         if (autoLogin) autoLogin->setFocus(tui_focusUserAccounts == 6);
         if (saveDesktop) saveDesktop->setFocus(tui_focusUserAccounts == 7);
         if (copyLiveUsb) copyLiveUsb->setFocus(tui_focusUserAccounts == 8);
-    } else if (currentPageIndex == Step::OLDHOME) {
-        qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
-
-        if (tui_radioOldHomeUse) {
-            radios[0] = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeUse->tuiWidget());
-        }
-        if (tui_radioOldHomeSave) {
-            radios[1] = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeSave->tuiWidget());
-        }
-        if (tui_radioOldHomeDelete) {
-            radios[2] = dynamic_cast<qtui::TRadioButton*>(tui_radioOldHomeDelete->tuiWidget());
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (radios[i] && radios[i]->handleMouse(mouseY, mouseX)) {
-                tui_focusOldHome = i;
-                if (i == 0) gui.radioOldHomeUse->setChecked(true);
-                if (i == 1) gui.radioOldHomeSave->setChecked(true);
-                if (i == 2) gui.radioOldHomeDelete->setChecked(true);
-                tui_oldHomeError.clear();
-                break;
-            }
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (radios[i]) {
-                radios[i]->setFocus(i == tui_focusOldHome);
-            }
-        }
     }
 }

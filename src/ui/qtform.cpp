@@ -1,8 +1,11 @@
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QRadioButton>
+#include <QSignalBlocker>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include "qtform.h"
@@ -10,7 +13,7 @@
 namespace ui {
 
 QtForm::QtForm(const FormPage &page, QWidget *parent)
-    : QWidget(parent)
+    : QWidget(parent), introduction(page.introduction)
 {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -23,7 +26,17 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
     auto *rows = new QFormLayout(group);
     rows->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     layout->addStretch();
+    if (introduction) {
+        introLabel = new ::QLabel(group);
+        introLabel->setTextFormat(Qt::PlainText);
+        introLabel->setWordWrap(true);
+        rows->addRow(introLabel);
+    }
     for (FormField *field : page.fields) {
+        if (!field->choices.isEmpty()) {
+            addChoices(field, rows);
+            continue;
+        }
         QWidget *editor;
         if (field->isCheckBox()) {
             auto *check = new ::QCheckBox(field->label, group);
@@ -49,6 +62,41 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
         editor->setEnabled(field->enabled);
         editors.insert(field, editor);
     }
+}
+
+void QtForm::showEvent(QShowEvent *event)
+{
+    if (introLabel) introLabel->setText(introduction());
+    QWidget::showEvent(event);
+}
+
+void QtForm::addChoices(FormField *field, QFormLayout *rows)
+{
+    auto *buttons = new QButtonGroup(this);
+    auto *label = new ::QLabel(field->label, this);
+    label->setWordWrap(true);
+    rows->addRow(label);
+    for (int i = 0; i < field->choices.size(); ++i) {
+        const auto &choice = field->choices.at(i);
+        auto *radio = new ::QRadioButton(choice.label, this);
+        buttons->addButton(radio, i);
+        radio->setChecked(field->value().toString() == choice.value);
+        radio->setEnabled(field->enabled);
+        rows->addRow(radio);
+        if (i == 0) editors.insert(field, radio);
+    }
+    connect(buttons, &QButtonGroup::idToggled, field, [field](int i, bool checked) {
+        if (checked) field->setValue(field->choices.at(i).value);
+    });
+    connect(field, &FormField::valueChanged, buttons, [field, buttons](const QVariant &value) {
+        const QSignalBlocker block(buttons);
+        // An invalid or unset configuration can clear the entire group.
+        buttons->setExclusive(false);
+        for (auto *radio : buttons->buttons()) {
+            radio->setChecked(field->choices.at(buttons->id(radio)).value == value.toString());
+        }
+        buttons->setExclusive(true);
+    });
 }
 
 void QtForm::buildCheckList(const FormPage &page, QGroupBox *group)

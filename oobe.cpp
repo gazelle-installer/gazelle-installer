@@ -50,6 +50,11 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     workgroup(u"Workgroup"_s, QCoreApplication::translate("MeInstall", "Workgroup:"),
         QCoreApplication::translate("MeInstall", "Workgroup"), QCoreApplication::translate("MInstall", "Workgroup")),
     network{QCoreApplication::translate("MeInstall", "Computer Network Names"), {&computerName, &domain, &samba, &workgroup}},
+    oldHomeAction(u"OldHomeAction"_s, QCoreApplication::translate("MeInstall", "What would you like to do with the old directory?"),
+        {{u"Use"_s, QCoreApplication::translate("MeInstall", "Re-use it for this installation")},
+         {u"Save"_s, QCoreApplication::translate("MeInstall", "Rename it and create a new directory")},
+         {u"Delete"_s, QCoreApplication::translate("MeInstall", "Delete it and create a new directory")}}),
+    oldHome{QCoreApplication::translate("MeInstall", "Existing Home Directory"), {&oldHomeAction}},
     oem(oem), online(modeOOBE),
     passUser(ui.textUserPass, ui.textUserPass2, 0, this), passRoot(ui.textRootPass, ui.textRootPass2, 0, this)
 {
@@ -69,12 +74,11 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     connect(&passUser, &PassEdit::validationChanged, this, &Oobe::userPassValidationChanged);
     connect(&passRoot, &PassEdit::validationChanged, this, &Oobe::userPassValidationChanged);
     connect(gui.textUserName, &QLineEdit::textChanged, this, &Oobe::userPassValidationChanged);
+    connect(gui.textUserName, &QLineEdit::textChanged, this, [this] {
+        // A decision about one home directory must not carry over to another.
+        oldHomeAction.setValue(QString());
+    });
     connect(gui.boxRootAccount, &QGroupBox::toggled, this, &Oobe::userPassValidationChanged);
-    // Old home
-    connect(gui.radioOldHomeUse, &QRadioButton::toggled, this, &Oobe::oldHomeToggled);
-    connect(gui.radioOldHomeSave, &QRadioButton::toggled, this, &Oobe::oldHomeToggled);
-    connect(gui.radioOldHomeDelete, &QRadioButton::toggled, this, &Oobe::oldHomeToggled);
-
     // timezone lists
     connect(gui.comboTimeArea, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &Oobe::timeAreaIndexChanged);
 
@@ -169,6 +173,27 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
             "<p>"_L1 + QCoreApplication::translate("MInstall", "The SaMBa Server needs to be activated if you want to use it to share some of your directories or printer "
                 "with a local computer that is running MS-Windows or Mac OSX.") + "</p>"_L1;
 
+    oldHome.introduction = [this] {
+        const QString user = gui.textUserName->text();
+        if (user.isEmpty()) return QString();
+        return QCoreApplication::translate("MInstall", "The home directory for %1 already exists.").arg(user);
+    };
+    oldHome.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Old Home Directory") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "A home directory already exists for the user name you have chosen."
+                " This screen allows you to choose what happens to this directory.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Re-use it for this installation") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The old home directory will be used for this user account."
+                " This is a good choice when upgrading, and your files and settings will be readily available.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Rename it and create a new directory") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "A new home directory will be created for the user, but the old home directory will be renamed."
+                " Your files and settings will not be immediately visible in the new installation, but can be accessed using the renamed directory.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The old directory will have a number at the end of it, depending on how many times the directory has been renamed before.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Delete it and create a new directory") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The old home directory will be deleted, and a new one will be created from scratch.") + "<br/>"_L1
+            "<b>"_L1 + QCoreApplication::translate("MInstall", "Warning") + "</b>: "_L1
+            + QCoreApplication::translate("MInstall", "All files and settings will be deleted permanently if this option is selected."
+                " Your chances of recovering them are low.") + "</p>"_L1;
+
     // Current user details
     curUser = getlogin();
     // Fall back to "demo" if running directly as root (TUI mode) or if getlogin() returns empty,
@@ -251,9 +276,7 @@ void Oobe::manageConfig(MSettings &config) const noexcept
         if (online) {
             gui.checkSaveDesktop->setCheckState(Qt::Unchecked);
         }
-        static constexpr const char *oldHomeActions[] = {"Use", "Save", "Delete"};
-        QRadioButton *const oldHomeRadios[] = {gui.radioOldHomeUse, gui.radioOldHomeSave, gui.radioOldHomeDelete};
-        config.manageRadios(u"OldHomeAction"_s, 3, oldHomeActions, oldHomeRadios);
+        oldHome.manageConfig(config);
         config.manageGroupCheckBox(u"EnableRoot"_s, gui.boxRootAccount);
         config.addFilter(u"UserPass"_s);
         config.addFilter(u"RootPass"_s);
@@ -700,7 +723,7 @@ void Oobe::setUserInfo() const
     proc.exec(u"mkdir"_s,{u"-p"_s, rootpath + "/home/"_L1});
 
     if (QFileInfo::exists(dpath)) {
-        if (gui.radioOldHomeSave->isChecked()) {
+        if (oldHomeAction.value().toString() == "Save"_L1) {
             sect.setExceptionMode(QT_TR_NOOP("Failed to save old home directory."));
             for (int ixi = 1; ; ++ixi) {
                 const QString &dest(dpath + ".00"_L1 + QString::number(ixi));
@@ -709,7 +732,7 @@ void Oobe::setUserInfo() const
                     break;
                 }
             }
-        } else if (gui.radioOldHomeDelete->isChecked()) {
+        } else if (oldHomeAction.value().toString() == "Delete"_L1) {
             sect.setExceptionMode(QT_TR_NOOP("Failed to delete old home directory."));
             proc.exec(u"rm"_s, {u"-rf"_s, dpath});
         }
@@ -903,12 +926,6 @@ void Oobe::userPassValidationChanged() const noexcept
         ok = passRoot.valid() || gui.textRootPass->text().isEmpty();
     }
     gui.pushNext->setEnabled(ok);
-}
-
-void Oobe::oldHomeToggled() const noexcept
-{
-    gui.pushNext->setEnabled(gui.radioOldHomeUse->isChecked()
-        || gui.radioOldHomeSave->isChecked() || gui.radioOldHomeDelete->isChecked());
 }
 
 /* Helpers*/
