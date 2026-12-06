@@ -158,7 +158,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
         setupPageBootTUI();
         setupPageSwapTUI();
         setupPageLocalizationTUI();
-        setupPageUserAccountsTUI();
         setupPageTipsTUI();
         setupPageEndTUI();
     }
@@ -265,11 +264,6 @@ bool MInstall::tuiWantsEsc() const noexcept
         return (tui_focusSwap == 1 || tui_focusSwap == 2 || tui_focusSwap == 6 || tui_focusSwap == 8);
     }
     if (auto *form = terminalForm(currentPageIndex)) return form->editingText();
-    if (currentPageIndex == Step::USER) {
-        return (tui_focusUserAccounts == 0 || tui_focusUserAccounts == 1 || tui_focusUserAccounts == 2
-            || tui_focusUserAccounts == 4 || tui_focusUserAccounts == 5);
-    }
-
     return false;
 }
 
@@ -310,33 +304,6 @@ bool MInstall::canGoNext() const noexcept
     case Step::TIPS:
         // Can't proceed during installation
         return false;
-
-    case Step::USER:
-        // Check password validation
-        if (oobe) {
-            // In TUI mode, check if passwords are valid
-            const QString userName = gui.textUserName->text();
-            const QString userPass1 = gui.textUserPass->text();
-            const QString userPass2 = gui.textUserPass2->text();
-            const QString rootPass1 = gui.textRootPass->text();
-            const QString rootPass2 = gui.textRootPass2->text();
-
-            // Username must not be empty
-            if (userName.isEmpty()) {
-                return false;
-            }
-
-            // User passwords must match
-            if (userPass1 != userPass2) {
-                return false;
-            }
-
-            // Root passwords must match
-            if (rootPass1 != rootPass2) {
-                return false;
-            }
-        }
-        return true;
 
     case Step::END:
         // Can't proceed past the end
@@ -509,6 +476,17 @@ void MInstall::registerPages()
                 return next;
             }
         }},
+        {Step::USER, {
+            .page = &oobe->userPage(),
+            .validate = [this] { return oobe->validateUserInfo(automatic); },
+            .onLeave = [this](int next) -> int {
+                if (next > Step::USER) {
+                    haveOldHome = base && base->homes.contains(oobe->username());
+                    if (!haveOldHome) return Step::TIPS;
+                }
+                return next;
+            }
+        }},
         {Step::OLDHOME, {
             .page = &oobe->oldHomePage(),
             .onLeave = [this](int next) -> int {
@@ -528,7 +506,7 @@ void MInstall::registerPages()
             it->gui = new ui::QtForm(*it->page, gui.widgetStack);
             widget = it->gui;
             for (const ui::FormField *field : it->page->fields) {
-                if (!field->choices.isEmpty() || field->passwordLimit) {
+                if (!it->page->passwords.isEmpty() || !field->choices.isEmpty() || !field->requiredMessage.isEmpty()) {
                     connect(field, &ui::FormField::valueChanged, this, [this, step = it.key(), page = it->page] {
                         if (currentPageIndex == step) gui.pushNext->setEnabled(!page->inputError().field);
                     });
@@ -1036,11 +1014,13 @@ int MInstall::showPage(int curr, int next) noexcept
                     form->tui->showError(error);
                 } else {
                     nextFocus = form->gui->editorFor(error.field);
-                    QMessageBox msgbox(this);
-                    msgbox.setIcon(QMessageBox::Critical);
-                    msgbox.setText(error.message);
-                    msgbox.setInformativeText(error.detail);
-                    msgbox.exec();
+                    if (!error.message.isEmpty()) {
+                        QMessageBox msgbox(this);
+                        msgbox.setIcon(QMessageBox::Critical);
+                        msgbox.setText(error.message);
+                        msgbox.setInformativeText(error.detail);
+                        msgbox.exec();
+                    }
                 }
                 return curr;
             }
@@ -1191,14 +1171,6 @@ int MInstall::showPage(int curr, int next) noexcept
         if (!pretend && oobe->haveSnapshotUserAccounts) {
             return Step::TIPS; // Skip pageUserAccounts and pageOldHome
         }
-    } else if (curr == Step::USER && next > curr) {
-        if (ui::Context::isGUI() && oobe) {
-            nextFocus = oobe->validateUserInfo(automatic);
-            if (nextFocus) return curr;
-        }
-        // Check for pre-existing /home directory, see if user directory already exists.
-        haveOldHome = base && base->homes.contains(gui.textUserName->text());
-        if (!haveOldHome) return Step::TIPS; // Skip pageOldHome
     } else if (curr == Step::TIPS && next < curr) { // Backward
         if (oem) {
             return Step::SWAP;
@@ -1420,30 +1392,6 @@ void MInstall::pageDisplayed(int next) noexcept
             + tr("Most users should not change the defaults."
                 " Users with low-resource computers sometimes want to disable unneeded services in order to keep the RAM usage as low as possible."
                 " Make sure you know what you are doing!"));
-        break;
-
-    case Step::USER:
-        if (!ui::Context::isTUI()) {
-            gui.textHelp->setText("<p><b>"_L1 + tr("Default User Login") + "</b><br/>"_L1
-            + tr("Please enter the name for a new (default) user account that you will use on a daily basis."
-                " If needed, you can add other user accounts later with %1 User Manager.").arg(PROJECTNAME) + "</p>"_L1
-            "<p><b>"_L1 + tr("Root (administrator) account") + "</b><br/>"_L1
-            + tr("The root user is similar to the Administrator user in some other operating systems."
-                " You should not use the root user as your daily user account.") + "<br/>"_L1
-            + tr("The root account is disabled on MX Linux, as administrative tasks are performed with an elevation prompt for the default user.") + "<br/>"
-            "<i>"_L1 + tr("Enabling the root account is strongly recommended for antiX Linux.") + "</i></p>"_L1
-            "<p><b>"_L1 + tr("Passwords") + "</b><br/>"_L1
-            + tr("Enter a new password for your default user account and for the root account."
-                " Each password must be entered twice.") + "</p>"_L1
-            "<p><b>"_L1 + tr("No passwords") + "</b><br/>"_L1
-            + tr("If you want the default user account to have no password, leave its password fields empty."
-                " This allows you to log in without requiring a password.") + "<br/>"_L1
-            + tr("Obviously, this should only be done in situations where the user account"
-                " does not need to be secure, such as a public terminal.") + "</p>"_L1);
-            if (!nextFocus) nextFocus = gui.textUserName;
-            oobe->userPassValidationChanged();
-            enableNext = gui.pushNext->isEnabled();
-        }
         break;
 
     case Step::TIPS:
@@ -2449,110 +2397,6 @@ void MInstall::syncSwapTuiFromGui() noexcept
     if (tui_labelZramRecPercent) tui_labelZramRecPercent->setEnabled(zramEnabled && zramPercent);
     if (tui_textZramSize) tui_textZramSize->setEnabled(zramEnabled && zramSize);
     if (tui_labelZramRecSize) tui_labelZramRecSize->setEnabled(zramEnabled && zramSize);
-}
-
-void MInstall::setupPageUserAccountsTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageUserAccounts...";
-
-    const int labelCol = 2;
-    const int fieldCol = 28;
-    const int fieldWidth = 25;
-
-    // Label and LineEdit for Username
-    tui_labelUserName = new ui::QLabel();
-    tui_labelUserName->setPosition(3, labelCol);
-    tui_labelUserName->setText(gui.labelUserName->text());
-    tui_labelUserName->show();
-
-    tui_textUserName = new ui::QLineEdit();
-    tui_textUserName->setPosition(3, fieldCol);
-    tui_textUserName->setWidth(fieldWidth);
-    tui_textUserName->setPlaceholderText(tr("Enter username"));
-    tui_textUserName->show();
-    tui_textUserName->setFocus();
-
-    // Label and LineEdit for Password
-    tui_labelUserPass = new ui::QLabel();
-    tui_labelUserPass->setPosition(5, labelCol);
-    tui_labelUserPass->setText(gui.labelUserPass->text());
-    tui_labelUserPass->show();
-
-    tui_textUserPass = new ui::QLineEdit();
-    tui_textUserPass->setPosition(5, fieldCol);
-    tui_textUserPass->setWidth(fieldWidth);
-    tui_textUserPass->setEchoMode(QLineEdit::Password);
-    tui_textUserPass->setPlaceholderText(tr("Enter password"));
-    tui_textUserPass->show();
-
-    // Label and LineEdit for Password Confirmation
-    tui_labelUserPass2 = new ui::QLabel();
-    tui_labelUserPass2->setPosition(7, labelCol);
-    tui_labelUserPass2->setText(gui.labelUserPass2->text());
-    tui_labelUserPass2->show();
-
-    tui_textUserPass2 = new ui::QLineEdit();
-    tui_textUserPass2->setPosition(7, fieldCol);
-    tui_textUserPass2->setWidth(fieldWidth);
-    tui_textUserPass2->setEchoMode(QLineEdit::Password);
-    tui_textUserPass2->setPlaceholderText(tr("Re-enter password"));
-    tui_textUserPass2->show();
-
-    // Checkbox for root account
-    tui_checkRootAccount = new ui::QCheckBox();
-    tui_checkRootAccount->setPosition(9, labelCol);
-    tui_checkRootAccount->setText(gui.boxRootAccount->title());
-    tui_checkRootAccount->setChecked(false);
-    tui_checkRootAccount->show();
-
-    tui_labelRootPass = new ui::QLabel();
-    tui_labelRootPass->setPosition(11, labelCol);
-    tui_labelRootPass->setText(gui.labelRootPass->text());
-    tui_labelRootPass->show();
-
-    tui_textRootPass = new ui::QLineEdit();
-    tui_textRootPass->setPosition(11, fieldCol);
-    tui_textRootPass->setWidth(fieldWidth);
-    tui_textRootPass->setEchoMode(QLineEdit::Password);
-    tui_textRootPass->show();
-
-    tui_labelRootPass2 = new ui::QLabel();
-    tui_labelRootPass2->setPosition(13, labelCol);
-    tui_labelRootPass2->setText(gui.labelRootPass2->text());
-    tui_labelRootPass2->show();
-
-    tui_textRootPass2 = new ui::QLineEdit();
-    tui_textRootPass2->setPosition(13, fieldCol);
-    tui_textRootPass2->setWidth(fieldWidth);
-    tui_textRootPass2->setEchoMode(QLineEdit::Password);
-    tui_textRootPass2->show();
-
-    tui_checkAutoLogin = new ui::QCheckBox();
-    tui_checkAutoLogin->setPosition(15, labelCol);
-    tui_checkAutoLogin->setText(gui.checkAutoLogin->text());
-    tui_checkAutoLogin->setChecked(false);
-    tui_checkAutoLogin->show();
-
-    tui_checkSaveDesktop = new ui::QCheckBox();
-    tui_checkSaveDesktop->setPosition(17, labelCol);
-    tui_checkSaveDesktop->setText(gui.checkSaveDesktop->text());
-    tui_checkSaveDesktop->setChecked(false);
-    tui_checkSaveDesktop->show();
-
-    tui_checkCopyLiveUsb = new ui::QCheckBox();
-    tui_checkCopyLiveUsb->setPosition(19, labelCol);
-    tui_checkCopyLiveUsb->setText(gui.checkCopyLiveUsb->text());
-    tui_checkCopyLiveUsb->setChecked(true);
-    // Visibility is determined later based on whether Live-usb-storage symlinks are present.
-    tui_checkCopyLiveUsb->hide();
-
-    tui_userError.clear();
-    tui_confirmEmptyUserPass = false;
-    tui_confirmEmptyRootPass = false;
 }
 
 void MInstall::setupPageTipsTUI() noexcept
@@ -3626,153 +3470,6 @@ void MInstall::renderPageSwap() noexcept
     mvprintw(21, 2, "ENTER: continue | Backspace: go back");
 }
 
-void MInstall::renderPageUserAccounts() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    if (tui_checkRootAccount) {
-        tui_checkRootAccount->setChecked(gui.boxRootAccount->isChecked());
-    }
-    if (tui_checkAutoLogin) {
-        tui_checkAutoLogin->setChecked(gui.checkAutoLogin->isChecked());
-    }
-    if (tui_checkSaveDesktop) {
-        tui_checkSaveDesktop->setChecked(gui.checkSaveDesktop->isChecked());
-    }
-    if (tui_checkCopyLiveUsb) {
-        if (gui.checkCopyLiveUsb->isVisible()) {
-            tui_checkCopyLiveUsb->setChecked(gui.checkCopyLiveUsb->isChecked());
-            tui_checkCopyLiveUsb->show();
-        } else {
-            tui_checkCopyLiveUsb->hide();
-        }
-    }
-
-    const bool rootEnabled = gui.boxRootAccount->isChecked();
-    if (tui_labelRootPass) tui_labelRootPass->setEnabled(rootEnabled);
-    if (tui_textRootPass) tui_textRootPass->setEnabled(rootEnabled);
-    if (tui_labelRootPass2) tui_labelRootPass2->setEnabled(rootEnabled);
-    if (tui_textRootPass2) tui_textRootPass2->setEnabled(rootEnabled);
-
-    if (tui_textUserName && tui_focusUserAccounts != 0) {
-        tui_textUserName->setText(gui.textUserName->text());
-    }
-    if (tui_textUserPass && tui_focusUserAccounts != 1) {
-        tui_textUserPass->setText(gui.textUserPass->text());
-    }
-    if (tui_textUserPass2 && tui_focusUserAccounts != 2) {
-        tui_textUserPass2->setText(gui.textUserPass2->text());
-    }
-    if (tui_textRootPass && tui_focusUserAccounts != 4) {
-        tui_textRootPass->setText(gui.textRootPass->text());
-    }
-    if (tui_textRootPass2 && tui_focusUserAccounts != 5) {
-        tui_textRootPass2->setText(gui.textRootPass2->text());
-    }
-
-    // Render labels
-    if (tui_labelUserName) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelUserName->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_labelUserPass) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelUserPass->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_labelUserPass2) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelUserPass2->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Render line edits
-    if (tui_textUserName) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textUserName->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_textUserPass) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textUserPass->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_textUserPass2) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textUserPass2->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_checkRootAccount) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkRootAccount->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelRootPass) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelRootPass->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textRootPass) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textRootPass->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelRootPass2) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelRootPass2->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textRootPass2) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textRootPass2->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_checkAutoLogin) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkAutoLogin->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_checkSaveDesktop) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkSaveDesktop->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_checkCopyLiveUsb && gui.checkCopyLiveUsb->isVisible()) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkCopyLiveUsb->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    // Instructions
-    if (!tui_userError.isEmpty()) {
-        mvprintw(20, 2, "%s", tui_userError.toUtf8().constData());
-    }
-    mvprintw(21, 2, "TAB to switch fields, SPACE to toggle, ENTER for next field/continue");
-}
-
 void MInstall::renderPageTips() noexcept
 {
     if (!ui::Context::isTUI()) {
@@ -3867,8 +3564,6 @@ void MInstall::renderCurrentPage() noexcept
         renderPageSwap();
     } else if (currentPageIndex == Step::LOCALIZATION) {
         renderPageLocalization();
-    } else if (currentPageIndex == Step::USER) {
-        renderPageUserAccounts();
     } else if (currentPageIndex == Step::TIPS) {
         renderPageTips();
     } else if (currentPageIndex == Step::END) {
@@ -4996,219 +4691,6 @@ void MInstall::handleInput(int key) noexcept
         if (localClock) localClock->setFocus(tui_focusLocalization == 3);
         if (radios[0]) radios[0]->setFocus(tui_focusLocalization == 4);
         if (radios[1]) radios[1]->setFocus(tui_focusLocalization == 5);
-    } else if (currentPageIndex == Step::USER) {
-        qtui::TLineEdit* edits[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-        qtui::TCheckBox* rootCheck = nullptr;
-        qtui::TCheckBox* autoLogin = nullptr;
-        qtui::TCheckBox* saveDesktop = nullptr;
-        qtui::TCheckBox* copyLiveUsb = nullptr;
-
-        if (tui_textUserName) {
-            edits[0] = dynamic_cast<qtui::TLineEdit*>(tui_textUserName->tuiWidget());
-        }
-        if (tui_textUserPass) {
-            edits[1] = dynamic_cast<qtui::TLineEdit*>(tui_textUserPass->tuiWidget());
-        }
-        if (tui_textUserPass2) {
-            edits[2] = dynamic_cast<qtui::TLineEdit*>(tui_textUserPass2->tuiWidget());
-        }
-        if (tui_textRootPass) {
-            edits[3] = dynamic_cast<qtui::TLineEdit*>(tui_textRootPass->tuiWidget());
-        }
-        if (tui_textRootPass2) {
-            edits[4] = dynamic_cast<qtui::TLineEdit*>(tui_textRootPass2->tuiWidget());
-        }
-        if (tui_checkRootAccount) {
-            rootCheck = dynamic_cast<qtui::TCheckBox*>(tui_checkRootAccount->tuiWidget());
-        }
-        if (tui_checkAutoLogin) {
-            autoLogin = dynamic_cast<qtui::TCheckBox*>(tui_checkAutoLogin->tuiWidget());
-        }
-        if (tui_checkSaveDesktop) {
-            saveDesktop = dynamic_cast<qtui::TCheckBox*>(tui_checkSaveDesktop->tuiWidget());
-        }
-        if (tui_checkCopyLiveUsb && gui.checkCopyLiveUsb->isVisible()) {
-            copyLiveUsb = dynamic_cast<qtui::TCheckBox*>(tui_checkCopyLiveUsb->tuiWidget());
-        }
-
-        auto isFocusable = [&](int index) -> bool {
-            switch (index) {
-                case 0: return edits[0] && edits[0]->isEnabled();
-                case 1: return edits[1] && edits[1]->isEnabled();
-                case 2: return edits[2] && edits[2]->isEnabled();
-                case 3: return rootCheck && rootCheck->isEnabled();
-                case 4: return edits[3] && edits[3]->isEnabled();
-                case 5: return edits[4] && edits[4]->isEnabled();
-                case 6: return autoLogin && autoLogin->isEnabled();
-                case 7: return saveDesktop && saveDesktop->isEnabled();
-                case 8: return copyLiveUsb && copyLiveUsb->isEnabled();
-                default: return false;
-            }
-        };
-
-        auto moveFocus = [&](int delta) {
-            int idx = tui_focusUserAccounts;
-            for (int i = 0; i < 9; ++i) {
-                idx = (idx + delta + 9) % 9;
-                if (isFocusable(idx)) {
-                    tui_focusUserAccounts = idx;
-                    break;
-                }
-            }
-        };
-
-        const bool userFocusIsEdit = (tui_focusUserAccounts == 0 || tui_focusUserAccounts == 1
-            || tui_focusUserAccounts == 2 || tui_focusUserAccounts == 4 || tui_focusUserAccounts == 5);
-
-        if (key != '\n' && key != KEY_ENTER && key != TUI_KEY_ALT_LEFT) {
-            tui_userError.clear();
-        }
-
-        if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !userFocusIsEdit)) {
-            gotoPage(currentPageIndex - 1);
-            return;
-        } else if (key == 27 && userFocusIsEdit) {
-            moveFocus(1);
-            return;
-        } else if (key == '\t' || key == KEY_DOWN) {
-            moveFocus(1);
-        } else if (key == KEY_UP) {
-            moveFocus(-1);
-        } else if (key == ' ' && rootCheck && tui_focusUserAccounts == 3) {
-            rootCheck->toggle();
-            gui.boxRootAccount->setChecked(rootCheck->isChecked());
-            tui_confirmEmptyRootPass = false;
-        } else if (key == ' ' && autoLogin && tui_focusUserAccounts == 6) {
-            autoLogin->toggle();
-            gui.checkAutoLogin->setChecked(autoLogin->isChecked());
-        } else if (key == ' ' && saveDesktop && tui_focusUserAccounts == 7) {
-            saveDesktop->toggle();
-            gui.checkSaveDesktop->setChecked(saveDesktop->isChecked());
-        } else if (key == ' ' && copyLiveUsb && tui_focusUserAccounts == 8) {
-            copyLiveUsb->toggle();
-            gui.checkCopyLiveUsb->setChecked(copyLiveUsb->isChecked());
-        } else if (key == '\n' || key == KEY_ENTER) {
-            const QString &userName = gui.textUserName->text();
-            const QString userPass1 = gui.textUserPass->text();
-            const QString userPass2 = gui.textUserPass2->text();
-            const QString rootPass1 = gui.textRootPass->text();
-            const QString rootPass2 = gui.textRootPass2->text();
-            const bool rootEnabled = gui.boxRootAccount->isChecked();
-            const bool allRequiredFilled = !userName.isEmpty()
-                && !userPass1.isEmpty()
-                && !userPass2.isEmpty()
-                && (!rootEnabled || (!rootPass1.isEmpty() && !rootPass2.isEmpty()));
-
-            if (!allRequiredFilled) {
-                auto isRequiredField = [&](int index) -> bool {
-                    return index == 0 || index == 1 || index == 2 || (rootEnabled && (index == 4 || index == 5));
-                };
-                auto isFieldEmpty = [&](int index) -> bool {
-                    switch (index) {
-                        case 0: return gui.textUserName->text().isEmpty();
-                        case 1: return gui.textUserPass->text().isEmpty();
-                        case 2: return gui.textUserPass2->text().isEmpty();
-                        case 4: return gui.textRootPass->text().isEmpty();
-                        case 5: return gui.textRootPass2->text().isEmpty();
-                        default: return false;
-                    }
-                };
-                for (int i = 1; i <= 9; ++i) {
-                    const int idx = (tui_focusUserAccounts + i) % 9;
-                    if (isRequiredField(idx) && isFieldEmpty(idx)) {
-                        tui_focusUserAccounts = idx;
-                        break;
-                    }
-                }
-                if (isRequiredField(tui_focusUserAccounts) && isFieldEmpty(tui_focusUserAccounts)) {
-                    tui_userError = tr("Please fill in all required fields before continuing.");
-                }
-            } else {
-                const bool userMatch = (userPass1 == userPass2);
-                const bool rootMatch = (rootPass1 == rootPass2);
-                static const QRegularExpression usertest(u"^[a-zA-Z_][a-zA-Z0-9_-]*[$]?$"_s);
-
-                if (!userName.contains(usertest)) {
-                    tui_userError = tr("The user name cannot contain special characters or spaces.");
-                    tui_focusUserAccounts = 0;
-                } else if (!userMatch) {
-                    tui_userError = tr("Please ensure the passwords match.");
-                    tui_focusUserAccounts = 1;
-                } else if (rootEnabled && !rootMatch) {
-                    tui_userError = tr("Please ensure the passwords match.");
-                    tui_focusUserAccounts = 4;
-                } else {
-                    QFile file(u"/etc/passwd"_s);
-                    bool inUse = false;
-                    if (file.open(QFile::ReadOnly | QFile::Text)) {
-                        const QByteArray match = QStringLiteral("%1:").arg(userName).toUtf8();
-                        while (!file.atEnd()) {
-                            if (file.readLine().startsWith(match)) {
-                                inUse = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (inUse) {
-                        tui_userError = tr("The chosen user name is in use.");
-                        tui_focusUserAccounts = 0;
-                    } else if (!automatic && userPass1.isEmpty()) {
-                        if (!tui_confirmEmptyUserPass) {
-                            tui_userError = tr("You did not provide a passphrase for %1.").arg(userName);
-                            tui_confirmEmptyUserPass = true;
-                            tui_focusUserAccounts = 1;
-                        } else {
-                            gotoPage(currentPageIndex + 1);
-                        }
-                    } else if (!automatic && rootEnabled && rootPass1.isEmpty()) {
-                        if (!tui_confirmEmptyRootPass) {
-                            tui_userError = tr("You did not provide a password for the root account.");
-                            tui_confirmEmptyRootPass = true;
-                            tui_focusUserAccounts = 4;
-                        } else {
-                            gotoPage(currentPageIndex + 1);
-                        }
-                    } else {
-                        gotoPage(currentPageIndex + 1);
-                    }
-                }
-            }
-        } else if (tui_focusUserAccounts >= 0 && tui_focusUserAccounts <= 2) {
-            const int idx = tui_focusUserAccounts;
-            if (edits[idx]) {
-                edits[idx]->handleKey(key);
-                if (idx == 0) gui.textUserName->setText(edits[0]->text());
-                if (idx == 1) gui.textUserPass->setText(edits[1]->text());
-                if (idx == 2) gui.textUserPass2->setText(edits[2]->text());
-                if (idx == 0 || idx == 1 || idx == 2) {
-                    tui_confirmEmptyUserPass = false;
-                }
-            }
-        } else if (tui_focusUserAccounts == 4 && edits[3]) {
-            edits[3]->handleKey(key);
-            gui.textRootPass->setText(edits[3]->text());
-            tui_confirmEmptyRootPass = false;
-        } else if (tui_focusUserAccounts == 5 && edits[4]) {
-            edits[4]->handleKey(key);
-            gui.textRootPass2->setText(edits[4]->text());
-            tui_confirmEmptyRootPass = false;
-        }
-
-        if (!isFocusable(tui_focusUserAccounts)) {
-            moveFocus(1);
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (edits[i]) {
-                edits[i]->setFocus(i == tui_focusUserAccounts);
-            }
-        }
-        if (rootCheck) rootCheck->setFocus(tui_focusUserAccounts == 3);
-        if (edits[3]) edits[3]->setFocus(tui_focusUserAccounts == 4);
-        if (edits[4]) edits[4]->setFocus(tui_focusUserAccounts == 5);
-        if (autoLogin) autoLogin->setFocus(tui_focusUserAccounts == 6);
-        if (saveDesktop) saveDesktop->setFocus(tui_focusUserAccounts == 7);
-        if (copyLiveUsb) copyLiveUsb->setFocus(tui_focusUserAccounts == 8);
     } else if (currentPageIndex == Step::TIPS) {
         // pageTips: Allow toggling reboot checkbox during installation
         qtui::TCheckBox* rebootCheck = tui_checkTipsReboot
@@ -5667,79 +5149,5 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         if (radios[2]) radios[2]->setFocus(tui_focusBootField == 3);
         if (comboBoot) comboBoot->setFocus(tui_focusBootField == 4);
         if (hostSpecific) hostSpecific->setFocus(tui_focusBootField == 5);
-    } else if (currentPageIndex == Step::USER) {
-        qtui::TLineEdit* edits[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-        qtui::TCheckBox* rootCheck = nullptr;
-        qtui::TCheckBox* autoLogin = nullptr;
-        qtui::TCheckBox* saveDesktop = nullptr;
-        qtui::TCheckBox* copyLiveUsb = nullptr;
-
-        if (tui_textUserName) {
-            edits[0] = dynamic_cast<qtui::TLineEdit*>(tui_textUserName->tuiWidget());
-        }
-        if (tui_textUserPass) {
-            edits[1] = dynamic_cast<qtui::TLineEdit*>(tui_textUserPass->tuiWidget());
-        }
-        if (tui_textUserPass2) {
-            edits[2] = dynamic_cast<qtui::TLineEdit*>(tui_textUserPass2->tuiWidget());
-        }
-        if (tui_textRootPass) {
-            edits[3] = dynamic_cast<qtui::TLineEdit*>(tui_textRootPass->tuiWidget());
-        }
-        if (tui_textRootPass2) {
-            edits[4] = dynamic_cast<qtui::TLineEdit*>(tui_textRootPass2->tuiWidget());
-        }
-        if (tui_checkRootAccount) {
-            rootCheck = dynamic_cast<qtui::TCheckBox*>(tui_checkRootAccount->tuiWidget());
-        }
-        if (tui_checkAutoLogin) {
-            autoLogin = dynamic_cast<qtui::TCheckBox*>(tui_checkAutoLogin->tuiWidget());
-        }
-        if (tui_checkSaveDesktop) {
-            saveDesktop = dynamic_cast<qtui::TCheckBox*>(tui_checkSaveDesktop->tuiWidget());
-        }
-        if (tui_checkCopyLiveUsb && gui.checkCopyLiveUsb->isVisible()) {
-            copyLiveUsb = dynamic_cast<qtui::TCheckBox*>(tui_checkCopyLiveUsb->tuiWidget());
-        }
-
-        for (int i = 0; i < 5; ++i) {
-            if (edits[i] && edits[i]->handleMouse(mouseY, mouseX)) {
-                tui_focusUserAccounts = (i < 3) ? i : (i == 3 ? 4 : 5);
-                tui_userError.clear();
-                if (i < 3) {
-                    tui_confirmEmptyUserPass = false;
-                } else {
-                    tui_confirmEmptyRootPass = false;
-                }
-                break;
-            }
-        }
-        if (rootCheck && rootCheck->handleMouse(mouseY, mouseX)) {
-            tui_focusUserAccounts = 3;
-            gui.boxRootAccount->setChecked(rootCheck->isChecked());
-            tui_confirmEmptyRootPass = false;
-            tui_userError.clear();
-        } else if (autoLogin && autoLogin->handleMouse(mouseY, mouseX)) {
-            tui_focusUserAccounts = 6;
-            gui.checkAutoLogin->setChecked(autoLogin->isChecked());
-        } else if (saveDesktop && saveDesktop->handleMouse(mouseY, mouseX)) {
-            tui_focusUserAccounts = 7;
-            gui.checkSaveDesktop->setChecked(saveDesktop->isChecked());
-        } else if (copyLiveUsb && copyLiveUsb->handleMouse(mouseY, mouseX)) {
-            tui_focusUserAccounts = 8;
-            gui.checkCopyLiveUsb->setChecked(copyLiveUsb->isChecked());
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (edits[i]) {
-                edits[i]->setFocus(i == tui_focusUserAccounts);
-            }
-        }
-        if (rootCheck) rootCheck->setFocus(tui_focusUserAccounts == 3);
-        if (edits[3]) edits[3]->setFocus(tui_focusUserAccounts == 4);
-        if (edits[4]) edits[4]->setFocus(tui_focusUserAccounts == 5);
-        if (autoLogin) autoLogin->setFocus(tui_focusUserAccounts == 6);
-        if (saveDesktop) saveDesktop->setFocus(tui_focusUserAccounts == 7);
-        if (copyLiveUsb) copyLiveUsb->setFocus(tui_focusUserAccounts == 8);
     }
 }

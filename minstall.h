@@ -81,14 +81,10 @@ private:
     int currentPageIndex = 0;  // Track current page for TUI rendering
     int tui_focusInstallation = 0;
     int tui_focusInstallationField = 0;
-    QString tui_userError;
-    bool tui_confirmEmptyUserPass = false;
-    bool tui_confirmEmptyRootPass = false;
     int tui_focusBoot = 0;
     int tui_focusBootField = 0;
     int tui_focusSwap = 0;
     int tui_focusLocalization = 0;
-    int tui_focusUserAccounts = 0;
     enum Phase {
         PH_STARTUP = -1, // Must be less than Ready. -1 for log cosmetics.
         PH_READY, // Must be less than all install phases. 0 for log cosmetics.
@@ -156,22 +152,6 @@ private:
     // TUI wrapper widgets for pageConfirm
     class ui::QLabel *tui_labelConfirmTitle = nullptr;
     class ui::QLabel *tui_labelConfirmInfo = nullptr;
-
-    // TUI wrapper widgets for pageUserAccounts
-    class ui::QLabel *tui_labelUserName = nullptr;
-    class ui::QLabel *tui_labelUserPass = nullptr;
-    class ui::QLabel *tui_labelUserPass2 = nullptr;
-    class ui::QLineEdit *tui_textUserName = nullptr;
-    class ui::QLineEdit *tui_textUserPass = nullptr;
-    class ui::QLineEdit *tui_textUserPass2 = nullptr;
-    class ui::QCheckBox *tui_checkAutoLogin = nullptr;
-    class ui::QCheckBox *tui_checkRootAccount = nullptr;
-    class ui::QLabel *tui_labelRootPass = nullptr;
-    class ui::QLineEdit *tui_textRootPass = nullptr;
-    class ui::QLabel *tui_labelRootPass2 = nullptr;
-    class ui::QLineEdit *tui_textRootPass2 = nullptr;
-    class ui::QCheckBox *tui_checkSaveDesktop = nullptr;
-    class ui::QCheckBox *tui_checkCopyLiveUsb = nullptr;
 
     // TUI wrapper widgets for pageTips
     class ui::QLabel *tui_labelTipsTitle = nullptr;
@@ -321,7 +301,6 @@ private:
     void setupPageSplashTUI() noexcept;
     void setupPageInstallationTUI() noexcept;
     void setupPageConfirmTUI() noexcept;
-    void setupPageUserAccountsTUI() noexcept;
     void setupPageTipsTUI() noexcept;
     void setupPageBootTUI() noexcept;
     void setupPageLocalizationTUI() noexcept;
@@ -335,7 +314,6 @@ private:
     void renderPageSplash() noexcept;
     void renderPageInstallation() noexcept;
     void renderPageConfirm() noexcept;
-    void renderPageUserAccounts() noexcept;
     void renderPageTips() noexcept;
     void renderPageBoot() noexcept;
     void renderPageLocalization() noexcept;

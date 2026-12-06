@@ -36,6 +36,8 @@
 #include "core.h"
 #include "msettings.h"
 #include "oobe.h"
+#include "ui/qmessagebox.h"
+#include "wizardsteps.h"
 #include "homeexcludes.h"
 
 using namespace Qt::Literals::StringLiterals;
@@ -56,29 +58,61 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
          {u"Delete"_s, QCoreApplication::translate("MeInstall", "Delete it and create a new directory")}}),
     oldHome{QCoreApplication::translate("MeInstall", "Existing Home Directory"), {&oldHomeAction}},
     oem(oem), online(modeOOBE),
-    passUser(ui.textUserPass, ui.textUserPass2, 0, this), passRoot(ui.textRootPass, ui.textRootPass2, 0, this)
+    userName(u"Username"_s, QCoreApplication::translate("MeInstall", "Default user login name:"), QString(), QCoreApplication::translate("MeInstall", "username")),
+    passUser(u"UserPass"_s, QCoreApplication::translate("MeInstall", "Default user password:"),
+        QCoreApplication::translate("MeInstall", "Confirm user password:"), 0, 32767),
+    enableRoot(u"EnableRoot"_s, QCoreApplication::translate("MeInstall", "Root (administrator) Account"), false),
+    passRoot(u"RootPass"_s, QCoreApplication::translate("MeInstall", "Root password:"),
+        QCoreApplication::translate("MeInstall", "Confirm root password:"), 0, 32767),
+    autoLogin(u"Autologin"_s, QCoreApplication::translate("MeInstall", "Autologin"), false),
+    saveDesktop(u"SaveDesktop"_s, QCoreApplication::translate("MeInstall", "Save live desktop changes"), false),
+    copyLiveUsb(u"CopyLiveUsb"_s, QCoreApplication::translate("MeInstall", "Copy Live-usb-storage to installed system"), false),
+    user{QCoreApplication::translate("MeInstall", "Default User Account"), {&userName, &passUser.password, &passUser.repeat,
+        &enableRoot, &passRoot.password, &passRoot.repeat, &autoLogin, &saveDesktop, &copyLiveUsb}}
 {
     appConf.setSection(u"OOBE"_s);
 
     computerName.setValue(appConf.getString(u"DefaultHostName"_s));
-    gui.boxRootAccount->setChecked(appConf.getBoolean(u"RootAccountDefault"_s));
+    user.passwords = {&passUser, &passRoot};
+    userName.requiredMessage = QCoreApplication::translate("MInstall", "Please fill in all required fields before continuing.");
+    auto rootChanged = [this] {
+        passRoot.password.setEnabled(enableRoot.value().toBool());
+        passRoot.repeat.setEnabled(enableRoot.value().toBool());
+    };
+    connect(&enableRoot, &ui::FormField::valueChanged, this, rootChanged);
+    enableRoot.setValue(appConf.getBoolean(u"RootAccountDefault"_s));
+    rootChanged();
 
     //hide save desktop changes checkbox, for pesky desktop environments
     if (!appConf.getBoolean(u"CanSaveDesktopChanges"_s, true)){
-        gui.checkSaveDesktop->hide();
+        saveDesktop.visible = false;
     }
 
     appConf.setSection();
 
     // User accounts
-    connect(&passUser, &PassEdit::validationChanged, this, &Oobe::userPassValidationChanged);
-    connect(&passRoot, &PassEdit::validationChanged, this, &Oobe::userPassValidationChanged);
-    connect(gui.textUserName, &QLineEdit::textChanged, this, &Oobe::userPassValidationChanged);
-    connect(gui.textUserName, &QLineEdit::textChanged, this, [this] {
+    connect(&userName, &ui::FormField::valueChanged, this, [this] {
         // A decision about one home directory must not carry over to another.
         oldHomeAction.setValue(QString());
     });
-    connect(gui.boxRootAccount, &QGroupBox::toggled, this, &Oobe::userPassValidationChanged);
+    user.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Default User Login") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Please enter the name for a new (default) user account that you will use on a daily basis."
+                " If needed, you can add other user accounts later with %1 User Manager.").arg(appConf.getString(u"Name"_s)) + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Root (administrator) account") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "The root user is similar to the Administrator user in some other operating systems."
+                " You should not use the root user as your daily user account.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "The root account is disabled on MX Linux, as administrative tasks are performed with an elevation prompt for the default user.") + "<br/>"
+            "<i>"_L1 + QCoreApplication::translate("MInstall", "Enabling the root account is strongly recommended for antiX Linux.") + "</i></p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Passwords") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Enter a new password for your default user account and for the root account."
+                " Each password must be entered twice.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "No passwords") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If you want the default user account to have no password, leave its password fields empty."
+                " This allows you to log in without requiring a password.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "Obviously, this should only be done in situations where the user account"
+                " does not need to be secure, such as a public terminal.") + "</p>"_L1;
+    saveDesktop.description = QCoreApplication::translate("MeInstall", "Desktop modifications made in the live environment will be carried over to the installed OS");
+    copyLiveUsb.description = QCoreApplication::translate("MeInstall", "Copy the contents of Live-usb-storage from the live medium to the installed system's home directory");
     // timezone lists
     connect(gui.comboTimeArea, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &Oobe::timeAreaIndexChanged);
 
@@ -127,7 +161,7 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     else timeAreaIndexChanged(ixLocale);
 
     if (online) {
-        gui.checkSaveDesktop->hide();
+        saveDesktop.visible = false;
     } else {
         // Detect snapshot-backup account(s)
         // test if there's another user other than demo in /home,
@@ -174,7 +208,7 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
                 "with a local computer that is running MS-Windows or Mac OSX.") + "</p>"_L1;
 
     oldHome.introduction = [this] {
-        const QString user = gui.textUserName->text();
+        const QString user = userName.value().toString();
         if (user.isEmpty()) return QString();
         return QCoreApplication::translate("MInstall", "The home directory for %1 already exists.").arg(user);
     };
@@ -235,11 +269,11 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
         }
     }
     if (oem || online || !hasLiveUsbStorage) {
-        gui.checkCopyLiveUsb->hide();
+        copyLiveUsb.visible = false;
     }
 }
 
-void Oobe::manageConfig(MSettings &config) const noexcept
+void Oobe::manageConfig(MSettings &config) noexcept
 {
     const bool save = config.isSave();
     // Services page
@@ -268,26 +302,10 @@ void Oobe::manageConfig(MSettings &config) const noexcept
 
     // User Accounts page
     if (!haveSnapshotUserAccounts) {
-        config.setSection(u"User"_s, gui.pageUserAccounts);
-        config.manageLineEdit(u"Username"_s, gui.textUserName);
-        config.manageCheckBox(u"Autologin"_s, gui.checkAutoLogin);
-        config.manageCheckBox(u"SaveDesktop"_s, gui.checkSaveDesktop);
-        config.manageCheckBox(u"CopyLiveUsb"_s, gui.checkCopyLiveUsb);
-        if (online) {
-            gui.checkSaveDesktop->setCheckState(Qt::Unchecked);
-        }
+        config.setSection(u"User"_s, gui.widgetStack->widget(Wizard::USER));
+        user.manageConfig(config);
+        if (online) saveDesktop.setValue(false);
         oldHome.manageConfig(config);
-        config.manageGroupCheckBox(u"EnableRoot"_s, gui.boxRootAccount);
-        config.addFilter(u"UserPass"_s);
-        config.addFilter(u"RootPass"_s);
-        if (!save) {
-            const QString &upass = config.getString(u"UserPass"_s);
-            gui.textUserPass->setText(upass);
-            gui.textUserPass2->setText(upass);
-            const QString &rpass = config.getString(u"RootPass"_s);
-            gui.textRootPass->setText(rpass);
-            gui.textRootPass2->setText(rpass);
-        }
     }
 }
 
@@ -641,50 +659,32 @@ void Oobe::setUserClockFormat(const QString &skelpath) const noexcept
     }
 }
 
-QWidget *Oobe::validateUserInfo(bool automatic) const noexcept
+ui::FormError Oobe::validateUserInfo(bool automatic) const
 {
-    QMessageBox msgbox(gui.boxMain);
-    msgbox.setIcon(QMessageBox::Critical);
-    msgbox.setInformativeText(tr("Please choose a different name before proceeding."));
-    const QString &userName = gui.textUserName->text();
-    // see if username is reasonable length
-    static const QRegularExpression usertest(u"^[a-zA-Z_][a-zA-Z0-9_-]*[$]?$"_s);
-    if (!userName.contains(usertest)) {
-        msgbox.setText(tr("The user name cannot contain special characters or spaces."));
-        msgbox.exec();
-        return gui.textUserName;
+    const QString name = username();
+    const QString detail = tr("Please choose a different name before proceeding.");
+    static const QRegularExpression allowed(u"^[a-zA-Z_][a-zA-Z0-9_-]*[$]?$"_s);
+    if (!allowed.match(name).hasMatch()) {
+        return {&userName, tr("The user name cannot contain special characters or spaces."), detail};
     }
-    // check that user name is not already used
     QFile file(u"/etc/passwd"_s);
     if (file.open(QFile::ReadOnly | QFile::Text)) {
-        const QByteArray &match = QStringLiteral("%1:").arg(userName).toUtf8();
+        const QByteArray match = name.toUtf8() + ':';
         while (!file.atEnd()) {
-            if (file.readLine().startsWith(match)) {
-                msgbox.setText(tr("The chosen user name is in use."));
-                msgbox.exec();
-                return gui.textUserName;
-            }
+            if (file.readLine().startsWith(match)) return {&userName, tr("The chosen user name is in use."), detail};
         }
     }
-
     if (!automatic) {
-        msgbox.setIcon(QMessageBox::Warning);
-        msgbox.setInformativeText(tr("Are you sure you want to continue?"));
-        msgbox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
-        msgbox.setDefaultButton(QMessageBox::No);
-        if (passUser.length()==0) {
-            // Confirm that an empty user password is not accidental.
-            msgbox.setText(tr("You did not provide a passphrase for %1.").arg(gui.textUserName->text()));
-            if (msgbox.exec() != QMessageBox::Yes) return gui.textUserPass;
-        }
-        if (gui.boxRootAccount->isChecked() && passRoot.length()==0) {
-            // Confirm that an empty root password is not accidental.
-            msgbox.setText(tr("You did not provide a password for the root account."));
-            if (msgbox.exec() != QMessageBox::Yes) return gui.textRootPass;
-        }
+        auto confirmEmpty = [this](const QString &message) {
+            return ui::QMessageBox::question(gui.boxMain, tr("Are you sure you want to continue?"), message,
+                ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) == ui::QMessageBox::Yes;
+        };
+        if (passUser.password.value().toString().isEmpty()
+            && !confirmEmpty(tr("You did not provide a passphrase for %1.").arg(name))) return {&passUser.password, {}, {}};
+        if (enableRoot.value().toBool() && passRoot.password.value().toString().isEmpty()
+            && !confirmEmpty(tr("You did not provide a password for the root account."))) return {&passRoot.password, {}, {}};
     }
-
-    return nullptr;
+    return {};
 }
 
 // setup the user, cannot be rerun
@@ -694,12 +694,12 @@ void Oobe::setUserInfo() const
     bool ok = true;
     MProcess::Section sect(proc, QT_TR_NOOP("Failed to set user account passwords."));
     if (!online) sect.setRoot("/mnt/antiX");
-    const QString &userPass = gui.textUserPass->text();
+    const QString &userPass = passUser.password.value().toString();
     QByteArray userinfo;
-    if (!gui.boxRootAccount->isChecked()) {
+    if (!enableRoot.value().toBool()) {
         proc.exec(u"passwd"_s, {u"-l"_s, u"root"_s});
     } else {
-        const QString &rootPass = gui.textRootPass->text();
+        const QString &rootPass = passRoot.password.value().toString();
         if (rootPass.isEmpty()) proc.exec(u"passwd"_s, {u"-d"_s, u"root"_s});
         else userinfo.append(QString("root:"_L1 + rootPass).toUtf8());
     }
@@ -717,7 +717,7 @@ void Oobe::setUserInfo() const
     QString rootpath;
     if (!online) rootpath = "/mnt/antiX"_L1;
     QString skelpath = rootpath + "/etc/skel"_L1;
-    const QString &username = gui.textUserName->text();
+    const QString &username = userName.value().toString();
     QString dpath = rootpath + "/home/"_L1 + username;
     //ensure home exists
     proc.exec(u"mkdir"_s,{u"-p"_s, rootpath + "/home/"_L1});
@@ -776,7 +776,7 @@ void Oobe::setUserInfo() const
     sect.setExceptionMode(nullptr);
 
     // saving Desktop changes
-    if (gui.checkSaveDesktop->isChecked()) {
+    if (saveDesktop.value().toBool()) {
         resetBlueman();
         // rsync home folder
         QString excludes;
@@ -794,7 +794,7 @@ void Oobe::setUserInfo() const
     }
 
     // check if remaster exists and checkSaveDesktop not checked, modify the remastered demo folder
-    if (remasteredUserHome && !gui.checkSaveDesktop->isChecked())
+    if (remasteredUserHome && !saveDesktop.value().toBool())
     {
         resetBlueman();
         // Change remaster "demo" to new user.
@@ -827,7 +827,7 @@ void Oobe::setUserInfo() const
     replaceStringInFile(curUser, username, rootpath + "/etc/plasmalogin.conf.d/autologin.conf"_L1);
     replaceStringInFile(curUser, username, rootpath + "/home/*/.gtkrc-2.0"_L1);
     replaceStringInFile(curUser, username, rootpath + "/root/.gtkrc-2.0"_L1);
-    if (gui.checkAutoLogin->isChecked()) {
+    if (autoLogin.value().toBool()) {
         replaceStringInFile(u"#auto_login"_s, u"auto_login"_s, rootpath + "/etc/slim.conf"_L1);
         replaceStringInFile(u"#default_user "_s, u"default_user "_s, rootpath + "/etc/slim.conf"_L1);
         replaceStringInFile(u"#autologin_enabled"_s, u"autologin_enabled"_s, rootpath + "/etc/slimski.local.conf"_L1);
@@ -858,15 +858,15 @@ void Oobe::setUserInfo() const
 void Oobe::handleLiveUsbStorage() const
 {
     if (oem) return;
-    if (gui.checkCopyLiveUsb->isHidden()) return;
-    const bool doCopy = gui.checkCopyLiveUsb->isChecked();
+    if (!copyLiveUsb.visible) return;
+    const bool doCopy = copyLiveUsb.value().toBool();
     if (!doCopy) return;
     const QString installHome = online ? u"/home"_s : u"/mnt/antiX/home"_s;
     const QDir homeDir(u"/home"_s);
     const QStringList users = haveSnapshotUserAccounts
         ? homeDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)
         : QStringList{curUser};
-    const QString &username = gui.textUserName->text();
+    const QString &username = userName.value().toString();
     for (const QString &user : users) {
         const QString sourceStorage = u"/home/"_s + user + u"/Live-usb-storage"_s;
         const QString &targetUser = (!haveSnapshotUserAccounts && user == curUser) ? username : user;
@@ -916,16 +916,6 @@ void Oobe::timeAreaIndexChanged(int index) const noexcept
         }
     }
     gui.comboTimeZone->model()->sort(0);
-}
-
-void Oobe::userPassValidationChanged() const noexcept
-{
-    bool ok = !gui.textUserName->text().isEmpty();
-    if (ok) ok = passUser.valid() || gui.textUserName->text().isEmpty();
-    if (ok && gui.boxRootAccount->isChecked()) {
-        ok = passRoot.valid() || gui.textRootPass->text().isEmpty();
-    }
-    gui.pushNext->setEnabled(ok);
 }
 
 /* Helpers*/

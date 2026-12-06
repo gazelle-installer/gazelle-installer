@@ -12,6 +12,7 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
 {
     int line = 0;
     for (FormField *field : page.fields) {
+        if (!field->visible) continue;
         if (!field->choices.isEmpty()) {
             ++line; // Leave room for the question above the first option.
             for (int i = 0; i < field->choices.size(); ++i) {
@@ -56,6 +57,7 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
                 edit->setText(value.toString());
             });
             edit->setEnabled(field->enabled);
+            connect(field, &FormField::enabledChanged, edit, &qtui::TLineEdit::setEnabled);
             edit->show();
             row.edit = edit;
         }
@@ -68,6 +70,7 @@ void TuiForm::render()
 {
     mvaddstr(2, 2, title.toUtf8().constData());
     if (introduction) mvaddstr(3, 2, introduction().left(qMax(0, COLS - 3)).toUtf8().constData());
+    if (focused >= 0 && !rows[focused].field->enabled) moveFocus(1);
     int labelWidth = 0;
     for (const Row &row : rows) {
         if (row.edit) labelWidth = qMax(labelWidth, int(row.field->label.size()));
@@ -162,7 +165,7 @@ void TuiForm::handleMouse(int y, int x)
 {
     for (int i = 0; i < rows.size(); ++i) {
         const Row &row = rows[i];
-        if (!row.visible) continue;
+        if (!row.visible || !row.field->enabled) continue;
         if ((row.edit && row.edit->handleMouse(y, x)) || (row.check && row.check->handleMouse(y, x))
             || (row.radio && row.radio->handleMouse(y, x))) {
             focused = i;

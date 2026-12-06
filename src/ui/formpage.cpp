@@ -33,7 +33,8 @@ FormError PasswordFields::error() const
     if (!password.enabled) return {};
     if (password.value().toString().size() < minimum || password.value() != repeat.value()) {
         return {password.value().toString().size() < minimum ? &password : &repeat,
-            QCoreApplication::translate("MInstall", "Passwords must match and not be empty."), {}};
+            minimum ? QCoreApplication::translate("MInstall", "Passwords must match and not be empty.")
+                    : QCoreApplication::translate("MInstall", "Please ensure the passwords match."), {}};
     }
     return {};
 }
@@ -50,6 +51,10 @@ FormError FormPage::inputError() const
 {
     if (auto *field = missingChoice()) {
         return {field, QCoreApplication::translate("MInstall", "Please select an option to continue."), {}};
+    }
+    for (const auto *field : fields) {
+        if (field->enabled && !field->requiredMessage.isEmpty() && field->value().toString().isEmpty())
+            return {field, field->requiredMessage, {}};
     }
     for (const auto *pair : passwords) {
         if (auto error = pair->error(); error.field) return error;
@@ -74,6 +79,13 @@ void FormField::setValue(const QVariant &value)
         current = bounded;
         emit valueChanged(current);
     }
+}
+
+void FormField::setEnabled(bool enable)
+{
+    if (enabled == enable) return;
+    enabled = enable;
+    emit enabledChanged(enable);
 }
 
 void FormField::setConfigError(bool invalid)

@@ -35,6 +35,7 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
         rows->addRow(introLabel);
     }
     for (FormField *field : page.fields) {
+        if (!field->visible) continue;
         if (!field->choices.isEmpty()) {
             addChoices(field, rows);
             continue;
@@ -62,10 +63,14 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
                 if (edit->text() != text) edit->setText(text);
             });
             rows->addRow(field->label, edit);
-            rows->labelForField(edit)->setEnabled(field->enabled);
+            auto *label = rows->labelForField(edit);
+            label->setEnabled(field->enabled);
+            connect(field, &FormField::enabledChanged, label, &QWidget::setEnabled);
             editor = edit;
         }
         editor->setEnabled(field->enabled);
+        editor->setToolTip(field->description);
+        connect(field, &FormField::enabledChanged, editor, &QWidget::setEnabled);
         editors.insert(field, editor);
     }
     for (const auto *pair : page.passwords) {

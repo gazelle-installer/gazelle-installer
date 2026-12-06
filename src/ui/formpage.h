@@ -29,6 +29,9 @@ public:
     QString group;
     QString description;
     bool enabled = true;
+    bool visible = true;
+    QString requiredMessage;
+    void setEnabled(bool enable);
     int passwordLimit = 0;
     bool isCheckBox() const { return current.metaType().id() == QMetaType::Bool; }
     const QVariant &value() const { return current; }
@@ -38,6 +41,7 @@ public:
 
 signals:
     void valueChanged(const QVariant &value);
+    void enabledChanged(bool enabled);
     void configErrorChanged(bool invalid);
 
 private:

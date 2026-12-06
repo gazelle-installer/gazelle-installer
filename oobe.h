@@ -25,7 +25,6 @@
 #include <QObject>
 #include <QStringList>
 #include "ui_meinstall.h"
-#include "passedit.h"
 #include "src/ui/formpage.h"
 
 class Oobe : public QObject
@@ -35,7 +34,7 @@ public:
     bool haveSnapshotUserAccounts = false;
     Oobe(class MProcess &mproc, class Core &mcore, Ui::MeInstall &ui,
         class MIni &appConf, bool oem, bool modeOOBE, QObject *parent = nullptr);
-    void manageConfig(class MSettings &config) const noexcept;
+    void manageConfig(class MSettings &config) noexcept;
     void enable() const;
     void process() const;
     const ui::FormPage &servicesPage() const { return services; }
@@ -45,9 +44,9 @@ public:
     const ui::FormPage &oldHomePage() const { return oldHome; }
     const ui::FormPage &networkPage() const { return network; }
     ui::FormError validateNetwork();
-    QWidget *validateUserInfo(bool automatic) const noexcept;
-    // Slots
-    void userPassValidationChanged() const noexcept;
+    const ui::FormPage &userPage() const { return user; }
+    QString username() const { return userName.value().toString(); }
+    ui::FormError validateUserInfo(bool automatic) const;
 
 private:
     class MProcess &proc;
@@ -66,7 +65,12 @@ private:
     bool oem = false;
     bool online = false;
     QStringList timeZones; // cached time zone list
-    PassEdit passUser, passRoot;
+    ui::FormField userName;
+    ui::PasswordFields passUser;
+    ui::FormField enableRoot;
+    ui::PasswordFields passRoot;
+    ui::FormField autoLogin, saveDesktop, copyLiveUsb;
+    ui::FormPage user;
     QString curUser, curHome;
 
     void buildServiceList(class MIni &appconf) noexcept;
