@@ -12,7 +12,7 @@ Customizable features include:
 * Default Min. and Recommended Drive size
 * Override for installing to target partition on same drive as boot partition (for from=iso installs)
 
-And a few other niceties.  Installer text boxes will display text modified per the variables shown 
+And a few other niceties.  Installer text boxes will display text modified per the variables shown
 in the installer.conf file of gazelle-installer-data.
 
 Services to show in the Services tab are also configurable through services.list, and Descriptions support localizations.
@@ -61,7 +61,8 @@ field order, default or rule, start with the module below.
 2. Add the page at its wizard position in `Wizard::Step` in `wizardsteps.h`.
    The lowercase identifier becomes its `--test-page` name.
 3. Register the page in `MInstall::registerPages()`. An ordinary form needs
-   only `.page`. Services uses entry and exit callbacks
+   only `.page`. Set `.traits` on the registration to change navigation buttons,
+   terminal confirmation keys, or the progress display. Services uses entry and exit callbacks
    to accept or discard edits. The registry builds the appropriate view and
    handles navigation for both frontends. Add the page title to
    `checkPageTitles()` in `tests/wizard.cpp` and cover any new navigation branch.

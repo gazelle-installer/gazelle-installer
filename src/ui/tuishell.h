@@ -23,8 +23,8 @@ public:
     void showError(int step, const ui::FormError &error) override;
     void configError(const QString &path) override;
     void leave(int step) override;
-    void switchPage(int step, const QString &nextLabel) override;
-    void deferAdvance(int step) override;
+    void switchPage(int step, const WizardPageTraits &traits, const QString &nextLabel) override;
+    void deferAdvance() override;
     bool confirmRebootCountdown() override;
     void exitWizard(int code) override;
 
@@ -43,6 +43,7 @@ private:
     void setModal(bool active);
     void requestClose(bool interactive);
     QMap<int, ui::TuiForm *> forms;
+    WizardPageTraits currentTraits;
     QRect previousButton, nextButton;
     int exitCode = 0;
     int spinnerTick = 0;

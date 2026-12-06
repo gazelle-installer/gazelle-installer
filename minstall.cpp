@@ -92,7 +92,11 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     connect(shell.get(), &WizardShell::abortRequested, this, [this] { abortUI(true, false); });
     connect(shell.get(), &WizardShell::progressChanged, this, &MInstall::progressUpdate);
     setupInstallerPages();
-    forms.insert(Step::SPLASH, {.page = &splashPage, .allowBack = [] { return false; }});
+    forms.insert(Step::SPLASH, {
+        .page = &splashPage,
+        .traits = {.buttons = WizardPageTraits::Buttons::Hidden, .spaceConfirms = true},
+        .allowBack = [] { return false; }
+    });
     installForm(Step::SPLASH, forms[Step::SPLASH]);
     switchPage(Step::SPLASH, Navigation::Direct);
 
@@ -127,16 +131,16 @@ bool MInstall::canGoBack() const noexcept
 
 bool MInstall::canGoNext() const noexcept
 {
-    if (currentPageIndex == Step::END) return false;
     const auto form = forms.constFind(currentPageIndex);
-    return form != forms.cend() && pageAllowsNext(currentPageIndex, *form->page);
+    return form != forms.cend() && form->traits.buttons != WizardPageTraits::Buttons::Finish && pageAllowsNext(currentPageIndex);
 }
 
-bool MInstall::pageAllowsNext(int step, const ui::FormPage &page) const
+bool MInstall::pageAllowsNext(int step) const
 {
-    if (step == Step::TIPS) return false;
+    const auto form = forms.constFind(step);
+    if (form == forms.cend() || !form->traits.manualAdvance) return false;
     if (step == Step::CONFIRM && (!partman || !partman->plan.rowCount())) return false;
-    return !page.validate(ui::Stage::Live).field;
+    return !form->page->validate(ui::Stage::Live).field;
 }
 
 void MInstall::runShutdown(const QString &action) noexcept
@@ -250,7 +254,7 @@ void MInstall::registerPages()
     const auto configureUser = [this] { return !oem && !oobe->haveSnapshotUserAccounts; };
     const auto noBack = [] { return false; };
     forms.insert(QMap<int, RegisteredForm>{
-        {Step::TERMS, {.page = &termsPage}},
+        {Step::TERMS, {.page = &termsPage, .traits = {.buttons = WizardPageTraits::Buttons::NextOnly, .spaceConfirms = true}}},
         {Step::INSTALLATION, {
             .page = autopart ? &autopart->installationPage() : &unused,
             .isActive = installing,
@@ -291,6 +295,7 @@ void MInstall::registerPages()
         }},
         {Step::CONFIRM, {
             .page = partman ? &partman->confirmationPage() : &unused,
+            .traits = {.nextIsDefault = false, .nextDelayMs = 500},
             .isActive = installing,
             .beforeNext = [this, customLayout] {
                 if (!partman->plan.rowCount()) return false;
@@ -339,12 +344,14 @@ void MInstall::registerPages()
         }},
         {Step::TIPS, {
             .page = &tipsPage,
+            .traits = {.installationProgress = true, .acceptsInputDuringAction = true, .manualAdvance = false},
             .allowBack = [this] { return shell->graphical() && phase < PH_CONFIGURING; },
             .beforeNext = [this] { return phase == PH_FINISHED; }
         }},
-        {Step::END, {.page = &endPage, .allowBack = noBack}}
+        {Step::END, {.page = &endPage, .traits = {.buttons = WizardPageTraits::Buttons::Finish}, .allowBack = noBack}}
     });
     for (auto it = forms.begin(); it != forms.end(); ++it) {
+        it->traits.showProgressPanel = !modeOOBE && it.key() >= Step::BOOT && it.key() <= Step::TIPS;
         if (it.key() != Step::SPLASH) installForm(it.key(), it.value());
     }
     Q_ASSERT(shell->pageCount() == Step::END + 1);
@@ -352,7 +359,9 @@ void MInstall::registerPages()
 
 void MInstall::installForm(int step, RegisteredForm &form)
 {
-    shell->installPage(step, *form.page, modeOOBE ? nullptr : form.createQt, modeOOBE ? nullptr : form.createTui);
+    QString name = Wizard::pageNames().at(step);
+    name[0] = name[0].toUpper();
+    shell->installPage(step, u"page"_s + name, *form.page, modeOOBE ? nullptr : form.createQt, modeOOBE ? nullptr : form.createTui);
 }
 
 const ui::FormPage *MInstall::pageDefinition(int step) const
@@ -736,9 +745,9 @@ int MInstall::adjacentPage(int curr, int direction) const noexcept
 
 int MInstall::showPage(int curr, int next, Navigation navigation) noexcept
 {
-    if (next == Step::SPLASH) { // Enter splash screen
+    if (next == Step::SPLASH) {
         appConf.setSection(u"GUI"_s);
-        shell->showSplash(appConf.getBoolean(u"SplashThrobber"_s, true), splashText);
+        shell->showSplash(next, appConf.getBoolean(u"SplashThrobber"_s, true), splashText);
         appConf.setSection();
     } else if (curr == Step::SPLASH) {
         splashText.setValue(QString());
@@ -768,7 +777,7 @@ void MInstall::gotoPage(int next) noexcept
 
 void MInstall::switchPage(int next, Navigation navigation) noexcept
 {
-    if (closeAccepted) return;
+    if (closeAccepted || (next <= Step::END && !forms.contains(next))) return;
     const int curr = currentPageIndex;
     if ((replacer && replacer->scanning()) || (navigation == Navigation::Linear && next == curr - 1 && !canGoBack())) return;
     shell->beginSwitch();
@@ -785,8 +794,6 @@ void MInstall::switchPage(int next, Navigation navigation) noexcept
         shell->initialFocus(next, form->page->initialFocus);
     }
 
-    if (next <= Step::END) currentPageIndex = next;
-    shell->switchPage(next, form != forms.cend() ? form->page->nextLabel : QString());
     if (next > Step::END) {
         shell->beginFinish();
         if (!pretend && restart.value().toBool()) {
@@ -800,22 +807,28 @@ void MInstall::switchPage(int next, Navigation navigation) noexcept
         return;
     }
 
+    Q_ASSERT(form != forms.cend());
+    currentPageIndex = next;
+    shell->switchPage(next, form->traits, form->page->nextLabel);
+
     if (shell->graphical()) {
         qApp->processEvents();
         if (!modeOOBE && next != Step::TIPS) ixTipStart = ixTip;
-        const QString *help = form != forms.cend() && (next != Step::SPLASH || phase <= PH_READY)
+        const QString *help = (!form->page->banner || phase <= PH_READY)
             ? &form->page->help : nullptr;
-        shell->prepareNavigation(next, !modeOOBE && next >= Step::BOOT && next <= Step::TIPS, help);
-        const bool enableNext = form == forms.cend() || pageAllowsNext(next, *form->page);
-        if (next == Step::CONFIRM && !automatic) core.sleep(500, true);
+        shell->prepareNavigation(form->traits, help);
+        const bool enableNext = pageAllowsNext(next);
+        if (form->traits.nextDelayMs && !automatic) core.sleep(form->traits.nextDelayMs, true);
         shell->enableNavigation(canGoBack(), enableNext);
     }
 
-    if (curr != next && form != forms.cend() && form->onShown) form->onShown();
+    if (curr != next && form->onShown) form->onShown();
 
     if (automatic) {
-        if (!MSettings::isBadWidget(shell->pageWidget(next)) && next > curr) shell->deferAdvance(next);
-        else if (curr != Step::SPLASH) automatic = false;
+        if (!MSettings::isBadWidget(shell->pageWidget(next)) && next > curr) {
+            if (shell->graphical() || (form->traits.manualAdvance && form->traits.buttons != WizardPageTraits::Buttons::Finish))
+                shell->deferAdvance();
+        } else if (curr != Step::SPLASH) automatic = false;
     }
 
     // The terminal gathers all configuration before starting the installation.

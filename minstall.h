@@ -27,9 +27,8 @@
 #include <QMap>
 #include <functional>
 #include "ui/formpage.h"
+#include "ui/wizardshell.h"
 #include "wizardsteps.h"
-
-class WizardShell;
 
 namespace ui { class TuiForm; }
 
@@ -58,7 +57,7 @@ public:
     bool requestClose(bool interactive) noexcept;
     bool canGoBack() const noexcept;
     bool canGoNext() const noexcept;
-    bool pageAllowsNext(int step, const ui::FormPage &page) const;
+    bool pageAllowsNext(int step) const;
 
 private:
     std::unique_ptr<WizardShell> shell;
@@ -108,6 +107,7 @@ private:
     friend class WizardRouteTest;
     struct RegisteredForm {
         const ui::FormPage *page;
+        WizardPageTraits traits{};
         std::function<bool()> isActive{};
         std::function<bool()> allowBack{};
         std::optional<Wizard::Step> returnTo{}; // Explicit detour, outside the linear sequence.

@@ -14,7 +14,6 @@
 #include "qtui/terminalinput.h"
 
 using namespace Qt::Literals::StringLiterals;
-using Wizard::Step;
 
 namespace {
 // SIGWINCH wakes a blocking wget_wch, but does not make stdin readable. Preserve
@@ -290,14 +289,14 @@ void TuiShell::readInput()
     } else if (qtui::terminalTooSmall()) {
         if (key == KEY_MOUSE) { MEVENT event; getmouse(&event); }
     } else if (inAction) {
-        // During installation the only interactive control is the restart checkbox.
-        // Consume mouse events even on other pages to keep the ncurses queue in sync.
+        // Opted-in forms receive only Space and body clicks, never navigation.
+        // Drain mouse events on every page to keep the ncurses queue in sync.
         if (key == KEY_MOUSE) {
             MEVENT event;
-            if (getmouse(&event) == OK && wizard.getCurrentPage() == Step::TIPS)
+            if (getmouse(&event) == OK && currentTraits.acceptsInputDuringAction)
                 handleMouse(event.y, event.x, event.bstate);
-        } else if (key == ' ' && wizard.getCurrentPage() == Step::TIPS) {
-            forms.value(Step::TIPS)->handleKey(key);
+        } else if (key == ' ' && currentTraits.acceptsInputDuringAction) {
+            forms.value(wizard.getCurrentPage())->handleKey(key);
         }
     } else {
         runAction([this, key] { handleInput(key); });
@@ -341,22 +340,22 @@ void TuiShell::handleInput(int key)
     }
 }
 
-void TuiShell::switchPage(int next, const QString &)
+void TuiShell::switchPage(int next, const WizardPageTraits &traits, const QString &)
 {
     previousButton = nextButton = {};
     pendingAdvance = false;
     advanceTimer.stop();
-    if (next > Step::END) return;
-    if (next == Step::TIPS) spinner.start();
+    currentTraits = traits;
+    if (traits.installationProgress) spinner.start();
     else spinner.stop();
     requestRepaint();
     gui->widgetStack->setCurrentIndex(next);
 }
 
-void TuiShell::deferAdvance(int step)
+void TuiShell::deferAdvance()
 {
-    pendingAdvance = step != Step::TIPS && step != Step::END;
-    if (pendingAdvance && !inAction && !modal) advanceTimer.start(0);
+    pendingAdvance = true;
+    if (!inAction && !modal) advanceTimer.start(0);
 }
 
 void TuiShell::exitWizard(int code)
@@ -429,12 +428,12 @@ void TuiShell::renderCurrentPage()
     }
     mvhline(1, 0, '=', COLS - 1);
     mvaddstr(2, 2, qtui::displayLeft(form->pageTitle(), COLS - 3).toUtf8().constData());
-    if (step == Step::TIPS) renderProgressBar();
+    if (currentTraits.installationProgress) renderProgressBar();
 
     move(LINES - 1, 0);
-    if (step == Step::TIPS) {
+    if (currentTraits.installationProgress) {
         append(tr("Installation in progress - please wait"));
-    } else if (step != Step::END) {
+    } else if (currentTraits.buttons != WizardPageTraits::Buttons::Finish) {
         const auto button = [&](const QString &label, bool enabled) {
             if (!enabled) attron(A_DIM);
             const QRect rect = append(label);
@@ -478,12 +477,11 @@ void TuiShell::handlePageKey(int key)
     if (auto *form = forms.value(wizard.getCurrentPage())) {
         if ((key != AltLeft || form->popupOpen()) && form->handleControlKey(key)) return;
         if ((key == AltLeft || (key == KEY_BACKSPACE && !form->editingText())) && !wizard.canGoBack()) return;
-        if (wizard.getCurrentPage() == Step::TIPS && (key == '\n' || key == KEY_ENTER)) return;
-        if ((wizard.getCurrentPage() == Step::SPLASH || wizard.getCurrentPage() == Step::TERMS) && key == ' ') key = '\n';
+        if (currentTraits.spaceConfirms && key == ' ') key = '\n';
         if (key == AltLeft || (key == KEY_BACKSPACE && !form->editingText())) {
             wizard.gotoPage(wizard.getCurrentPage() - 1);
         } else if (key == '\n' || key == KEY_ENTER) {
-            wizard.gotoPage(wizard.getCurrentPage() + 1);
+            if (currentTraits.manualAdvance) advance();
         } else {
             form->handleKey(key);
         }

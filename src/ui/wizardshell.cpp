@@ -39,12 +39,10 @@ bool WizardShell::exchangeBusy(bool busy)
 QWidget *WizardShell::pageWidget(int step) const { return gui->widgetStack->widget(step); }
 int WizardShell::pageCount() const { return gui->widgetStack->count(); }
 
-void WizardShell::installPage(int step, const ui::FormPage &page, const QtFactory &qt, const TuiFactory &tui)
+void WizardShell::installPage(int step, const QString &objectName, const ui::FormPage &page, const QtFactory &qt, const TuiFactory &tui)
 {
     QWidget *widget = createPage(step, page, qt, tui);
-    QString name = Wizard::pageNames().at(step);
-    name[0] = name[0].toUpper();
-    widget->setObjectName(u"page"_s + name);
+    widget->setObjectName(objectName);
     gui->widgetStack->insertWidget(step, widget);
 }
 

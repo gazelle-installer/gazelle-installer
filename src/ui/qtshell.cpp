@@ -11,7 +11,6 @@
 #include "ui_meinstall.h"
 
 using namespace Qt::Literals::StringLiterals;
-using Wizard::Step;
 
 QtShell::QtShell(MInstall &window, MProcess &proc, MIni &settings) : WizardShell(window, proc)
 {
@@ -61,8 +60,8 @@ QWidget *QtShell::createPage(int step, const ui::FormPage &page, const QtFactory
     if (qt) return qt(gui->widgetStack);
     auto *form = new ui::QtForm(page, gui->widgetStack);
     forms.insert(step, form);
-    auto updateNext = [this, step, &page] {
-        if (wizard.getCurrentPage() == step) gui->pushNext->setEnabled(wizard.pageAllowsNext(step, page));
+    auto updateNext = [this, step] {
+        if (wizard.getCurrentPage() == step) gui->pushNext->setEnabled(wizard.pageAllowsNext(step));
     };
     for (const ui::FormField *field : page.fields) {
         connect(field, &ui::FormField::valueChanged, this, updateNext);
@@ -80,10 +79,13 @@ void QtShell::setScanning(bool busy)
     else gui->widgetStack->unsetCursor();
 }
 
-void QtShell::showSplash(bool animate, const ui::FormField &field)
+void QtShell::showSplash(int step, bool animate, const ui::FormField &field)
 {
     gui->boxMain->setCursor(Qt::WaitCursor);
-    if (animate && !throbber) throbber = std::make_unique<Throbber>(forms[Step::SPLASH]->editorFor(&field));
+    auto *form = forms.value(step);
+    if (animate && !throbber && form) {
+        if (auto *editor = form->editorFor(&field)) throbber = std::make_unique<Throbber>(editor);
+    }
 }
 
 void QtShell::hideSplash()
@@ -127,17 +129,16 @@ void QtShell::initialFocus(int step, const ui::FormField *field)
     if (field && !nextFocus && forms.contains(step)) nextFocus = forms[step]->editorFor(field);
 }
 
-void QtShell::switchPage(int next, const QString &nextLabel)
+void QtShell::switchPage(int next, const WizardPageTraits &traits, const QString &nextLabel)
 {
-    gui->pushClose->setHidden(next == 0);
-    gui->pushBack->setHidden(next <= 1);
-    gui->pushNext->setHidden(next == 0);
+    using Buttons = WizardPageTraits::Buttons;
+    gui->pushClose->setHidden(traits.buttons == Buttons::Hidden);
+    gui->pushBack->setVisible(traits.buttons == Buttons::BackAndNext);
+    gui->pushNext->setHidden(traits.buttons == Buttons::Hidden);
 
     QSize isize = gui->pushNext->iconSize();
     isize.setWidth(isize.height());
-    if (next >= Step::END) {
-        // entering the last page
-        gui->pushBack->hide();
+    if (traits.buttons == Buttons::Finish) {
         gui->pushNext->setText(MInstall::tr("Finish"));
     } else if (!nextLabel.isEmpty()) {
         isize.setWidth(0);
@@ -146,15 +147,15 @@ void QtShell::switchPage(int next, const QString &nextLabel)
         gui->pushNext->setText(MInstall::tr("Next"));
     }
     gui->pushNext->setIconSize(isize);
-    if (next <= Step::END) gui->widgetStack->setCurrentIndex(next);
+    gui->widgetStack->setCurrentIndex(next);
 }
 
-void QtShell::prepareNavigation(int step, bool showProgress, const QString *help)
+void QtShell::prepareNavigation(const WizardPageTraits &traits, const QString *help)
 {
-    gui->boxInstall->setVisible(showProgress);
-    gui->pushNext->setDefault(step != Step::CONFIRM);
+    gui->boxInstall->setVisible(traits.showProgressPanel);
+    gui->pushNext->setDefault(traits.nextIsDefault);
     if (help) gui->textHelp->setText(*help);
-    if (step == Step::END) gui->pushClose->setEnabled(false);
+    if (traits.buttons == WizardPageTraits::Buttons::Finish) gui->pushClose->setEnabled(false);
 }
 
 void QtShell::enableNavigation(bool back, bool next)
@@ -168,7 +169,7 @@ void QtShell::enableNavigation(bool back, bool next)
     }
 }
 
-void QtShell::deferAdvance(int) { QTimer::singleShot(0, gui->pushNext, &QPushButton::click); }
+void QtShell::deferAdvance() { QTimer::singleShot(0, gui->pushNext, &QPushButton::click); }
 void QtShell::beginFinish() { qApp->setOverrideCursor(Qt::WaitCursor); }
 
 void QtShell::cancelFinish()

@@ -10,6 +10,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScopedValueRollback>
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTextBrowser>
@@ -347,6 +348,19 @@ class WizardRouteTest
     }
 
 public:
+    static void checkSpaceConfirms(MInstall &window, TuiShell &shell)
+    {
+        QScopedValueRollback restore(window.forms[Step::NETWORK].traits.spaceConfirms, true);
+        window.gotoPage(Step::NETWORK);
+        if (window.getCurrentPage() != Step::NETWORK) qFatal("Could not enter Network");
+        shell.handleInput(' ');
+        if (window.getCurrentPage() != Step::LOCALIZATION)
+            qFatal("Space did not advance a page registered with spaceConfirms");
+        shell.handleInput(TuiShell::AltLeft);
+        shell.handleInput(TuiShell::AltLeft);
+        if (window.getCurrentPage() != Step::SWAP) qFatal("Could not return to Swap");
+    }
+
     static void run(MInstall &window, const QString &mode, bool tui)
     {
         QList<Storage> storage{
@@ -845,6 +859,7 @@ int main(int argc, char **argv)
             checkTerminalConfirmations(window.frontend());
             checkReplacePassphrase(window, keys[1]);
             checkPendingSwapSize(window);
+            WizardRouteTest::checkSpaceConfirms(window, *terminalShell);
         }
         QObject::connect(stack, &QStackedWidget::currentChanged, &window, [&](int page) { visited << page; });
         if (tui && mode == "oem") checkTerminalProgress(window, *terminalShell, keys[1]);
