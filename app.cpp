@@ -352,7 +352,7 @@ int main(int argc, char *argv[])
                 }
             } else if (ch == MInstall::TUI_KEY_ALT_RIGHT) {
                 if (minstall.canGoNext()) {
-                    minstall.handleInput('\n');
+                    minstall.advanceTui();
                 }
             } else if (ch == KEY_MOUSE) {
                 MEVENT event;
@@ -372,8 +372,7 @@ int main(int argc, char *argv[])
                         // Next button is at columns 22-38: "[ Next (Ctrl-N) ]"
                         else if (event.x >= 22 && event.x <= 38) {
                             if (minstall.canGoNext()) {
-                                // Simulate Enter key to advance
-                                minstall.handleInput('\n');
+                                minstall.advanceTui();
                             }
                         }
                         // If not on buttons, pass to page-specific mouse handler
@@ -393,7 +392,7 @@ int main(int argc, char *argv[])
             } else if (ch == 14) {
                 // Ctrl-N = Next
                 if (minstall.canGoNext()) {
-                    minstall.handleInput('\n');
+                    minstall.advanceTui();
                 }
             } else {
                 minstall.handleInput(ch);

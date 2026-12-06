@@ -1,4 +1,6 @@
 #include <QButtonGroup>
+#include <QComboBox>
+#include <QPushButton>
 #include <QCheckBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -9,6 +11,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include "qtform.h"
+#include "choicebinding.h"
 #include "msettings.h"
 #include "passedit.h"
 
@@ -36,12 +39,26 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
     }
     for (FormField *field : page.fields) {
         if (!field->visible) continue;
-        if (!field->choices.isEmpty()) {
+        if (!field->dropdown && !field->choices.isEmpty()) {
             addChoices(field, rows);
             continue;
         }
         QWidget *editor;
-        if (field->isCheckBox()) {
+        if (field->activate) {
+            auto *button = new ::QPushButton(field->label, group);
+            button->setObjectName(field->key);
+            connect(button, &::QPushButton::clicked, field, field->activate);
+            rows->addRow(field->group, button);
+            editor = button;
+        } else if (field->dropdown) {
+            auto *combo = new ::QComboBox(group);
+            bindComboBox(field, combo);
+            rows->addRow(field->label, combo);
+            auto highlight = [combo](bool invalid) { combo->setStyleSheet(invalid ? MSettings::badWidgetStyle() : QString()); };
+            highlight(field->hasConfigError());
+            connect(field, &FormField::configErrorChanged, combo, highlight);
+            editor = combo;
+        } else if (field->isCheckBox()) {
             auto *check = new ::QCheckBox(field->label, group);
             check->setChecked(field->value().toBool());
             connect(check, &::QCheckBox::toggled, field, &FormField::setValue);

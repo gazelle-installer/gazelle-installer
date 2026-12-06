@@ -40,28 +40,9 @@ QMessageBox::StandardButton QMessageBox::showMessageBox(QWidget* parent, Icon ic
             default: break;
         }
         
-        ::QMessageBox::StandardButton result = static_cast<::QMessageBox::StandardButton>(
-            ::QMessageBox::question(parent, title, text, toQtButtons(buttons), toQtButton(defaultButton))
-        );
-        
-        if (qtIcon != ::QMessageBox::Question) {
-            // Use appropriate static method for icon type
-            if (qtIcon == ::QMessageBox::Critical) {
-                result = static_cast<::QMessageBox::StandardButton>(
-                    ::QMessageBox::critical(parent, title, text, toQtButtons(buttons), toQtButton(defaultButton))
-                );
-            } else if (qtIcon == ::QMessageBox::Warning) {
-                result = static_cast<::QMessageBox::StandardButton>(
-                    ::QMessageBox::warning(parent, title, text, toQtButtons(buttons), toQtButton(defaultButton))
-                );
-            } else if (qtIcon == ::QMessageBox::Information) {
-                result = static_cast<::QMessageBox::StandardButton>(
-                    ::QMessageBox::information(parent, title, text, toQtButtons(buttons), toQtButton(defaultButton))
-                );
-            }
-        }
-        
-        return fromQtButton(result);
+        ::QMessageBox dialog(qtIcon, title, text, toQtButtons(buttons), parent);
+        dialog.setDefaultButton(toQtButton(defaultButton));
+        return fromQtButton(static_cast<::QMessageBox::StandardButton>(dialog.exec()));
     } else {
         qtui::TMessageBox::Icon tuiIcon = qtui::TMessageBox::NoIcon;
         switch (icon) {

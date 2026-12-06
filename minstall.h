@@ -61,6 +61,7 @@ public:
     void pageDisplayed(int next) noexcept;
 
     // TUI-specific methods
+    void advanceTui() noexcept;
     void renderCurrentPage() noexcept;
     void handleInput(int key) noexcept;  // Handle keyboard input for current page
     void handleMouse(int mouseY, int mouseX, int mouseState) noexcept;
@@ -84,7 +85,6 @@ private:
     int tui_focusBoot = 0;
     int tui_focusBootField = 0;
     int tui_focusSwap = 0;
-    int tui_focusLocalization = 0;
     enum Phase {
         PH_STARTUP = -1, // Must be less than Ready. -1 for log cosmetics.
         PH_READY, // Must be less than all install phases. 0 for log cosmetics.
@@ -180,20 +180,6 @@ private:
     class ui::QCheckBox *tui_checkBootInstall = nullptr;
     class ui::QCheckBox *tui_checkBootHostSpecific = nullptr;
     qtui::TButtonGroup *tui_bootButtonGroup = nullptr;
-
-    // TUI wrapper widgets for pageLocalization
-    class ui::QLabel *tui_labelLocaleTitle = nullptr;
-    class ui::QLabel *tui_labelLocale = nullptr;
-    class ui::QComboBox *tui_comboLocale = nullptr;
-    class ui::QLabel *tui_labelTimeArea = nullptr;
-    class ui::QComboBox *tui_comboTimeArea = nullptr;
-    class ui::QLabel *tui_labelTimeZone = nullptr;
-    class ui::QComboBox *tui_comboTimeZone = nullptr;
-    class ui::QCheckBox *tui_checkLocalClock = nullptr;
-    class ui::QLabel *tui_labelClockFormat = nullptr;
-    class ui::QRadioButton *tui_radioClock24 = nullptr;
-    class ui::QRadioButton *tui_radioClock12 = nullptr;
-    qtui::TButtonGroup *tui_clockButtonGroup = nullptr;
 
     // TUI wrapper widgets for pageReplace
     class ui::QLabel *tui_labelReplaceTitle = nullptr;
@@ -303,7 +289,6 @@ private:
     void setupPageConfirmTUI() noexcept;
     void setupPageTipsTUI() noexcept;
     void setupPageBootTUI() noexcept;
-    void setupPageLocalizationTUI() noexcept;
     void setupPageReplaceTUI() noexcept;
     void setupPagePartitionsTUI() noexcept;
     void setupPageSwapTUI() noexcept;
@@ -316,7 +301,6 @@ private:
     void renderPageConfirm() noexcept;
     void renderPageTips() noexcept;
     void renderPageBoot() noexcept;
-    void renderPageLocalization() noexcept;
     void renderPageReplace() noexcept;
     void renderPagePartitions() noexcept;
     void renderPageSwap() noexcept;

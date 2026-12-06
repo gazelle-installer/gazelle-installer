@@ -22,7 +22,12 @@ public:
     FormField(const QString &key, const QString &label, const QString &text, const QString &placeholder = {});
     FormField(const QString &key, const QString &label, bool checked);
     FormField(const QString &key, const QString &label, QList<FormChoice> choices);
-    const QList<FormChoice> choices;
+    QList<FormChoice> choices;
+    bool dropdown = false;
+    void setOptions(QList<FormChoice> options, const QString &selected);
+    int choiceIndex(const QString &value) const;
+    std::function<void()> activate{};
+    int functionKey = 0;
     const QString key;
     const QString label;
     const QString placeholder;
@@ -42,6 +47,7 @@ public:
 signals:
     void valueChanged(const QVariant &value);
     void enabledChanged(bool enabled);
+    void optionsChanged();
     void configErrorChanged(bool invalid);
 
 private:
@@ -74,6 +80,7 @@ struct FormPage {
     std::function<QString()> introduction{};
 
     QList<PasswordFields *> passwords{};
+    const FormField *initialFocus = nullptr;
     const FormField *missingChoice() const;
     FormError inputError() const;
 

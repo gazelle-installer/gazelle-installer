@@ -6,6 +6,8 @@ namespace qtui {
 class TLineEdit;
 class TCheckBox;
 class TRadioButton;
+class TComboBox;
+class TPushButton;
 }
 
 namespace ui {
@@ -18,7 +20,10 @@ public:
     void handleKey(int key);
     void handleMouse(int y, int x);
     bool editingText() const;
+    bool popupOpen() const;
+    bool handleControlKey(int key);
     void showError(const FormError &error);
+    void leave();
     void clearError() { message.clear(); }
 
 private:
@@ -31,6 +36,8 @@ private:
         qtui::TCheckBox *check = nullptr;
         qtui::TRadioButton *radio = nullptr;
         int choice = -1;
+        qtui::TComboBox *combo = nullptr;
+        qtui::TPushButton *button = nullptr;
     };
     QString title;
     QString emptyMessage;

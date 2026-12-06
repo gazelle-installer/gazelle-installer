@@ -157,7 +157,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
         setupPageConfirmTUI();
         setupPageBootTUI();
         setupPageSwapTUI();
-        setupPageLocalizationTUI();
         setupPageTipsTUI();
         setupPageEndTUI();
     }
@@ -252,10 +251,7 @@ bool MInstall::tuiWantsEsc() const noexcept
 
     if (popupVisible(tui_comboDriveSystem)
         || popupVisible(tui_comboDriveHome)
-        || popupVisible(tui_comboBoot)
-        || popupVisible(tui_comboLocale)
-        || popupVisible(tui_comboTimeArea)
-        || popupVisible(tui_comboTimeZone)) {
+        || popupVisible(tui_comboBoot)) {
         return true;
     }
 
@@ -263,7 +259,7 @@ bool MInstall::tuiWantsEsc() const noexcept
     if (currentPageIndex == Step::SWAP) {
         return (tui_focusSwap == 1 || tui_focusSwap == 2 || tui_focusSwap == 6 || tui_focusSwap == 8);
     }
-    if (auto *form = terminalForm(currentPageIndex)) return form->editingText();
+    if (auto *form = terminalForm(currentPageIndex)) return form->editingText() || form->popupOpen();
     return false;
 }
 
@@ -476,6 +472,13 @@ void MInstall::registerPages()
                 return next;
             }
         }},
+        {Step::LOCALIZATION, {
+            .page = &oobe->localizationPage(),
+            .onLeave = [this](int next) -> int {
+                if (next > Step::LOCALIZATION && !pretend && oobe->haveSnapshotUserAccounts) return Step::TIPS;
+                return next;
+            }
+        }},
         {Step::USER, {
             .page = &oobe->userPage(),
             .validate = [this] { return oobe->validateUserInfo(automatic); },
@@ -543,10 +546,6 @@ void MInstall::startup()
     connect(gui.pushAbort, &QPushButton::clicked, this, [this]() noexcept {
         abortUI(true, false);
     });
-    connect(gui.pushServices, &QPushButton::clicked, this, [this]() noexcept {
-        gotoPage(Step::SERVICES);
-    });
-
     crypto = new Crypto(proc, this);
     if (!modeOOBE) {
         // Check for a bad combination, like 32-bit ISO and 64-bit UEFI.
@@ -628,6 +627,7 @@ void MInstall::startup()
     connect(gui.pushSetKeyboard, &QPushButton::clicked, this, &MInstall::runKeyboardSetup);
 
     oobe = new Oobe(proc, core, gui, appConf, oem, modeOOBE, this);
+    connect(oobe, &Oobe::servicesRequested, this, [this] { gotoPage(Step::SERVICES); });
     registerPages();
 
     if (modeOOBE) loadConfig(2);
@@ -1167,10 +1167,6 @@ int MInstall::showPage(int curr, int next) noexcept
         return next;
     } else if (curr == Step::SWAP && next > curr) {
         return oem ? Step::TIPS : Step::NETWORK;
-    } else if (curr == Step::LOCALIZATION && next > curr) {
-        if (!pretend && oobe->haveSnapshotUserAccounts) {
-            return Step::TIPS; // Skip pageUserAccounts and pageOldHome
-        }
     } else if (curr == Step::TIPS && next < curr) { // Backward
         if (oem) {
             return Step::SWAP;
@@ -1380,20 +1376,6 @@ void MInstall::pageDisplayed(int next) noexcept
         enableBack = advanced;
         break;
 
-    case Step::LOCALIZATION:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Localization Defaults") + "</b><br/>"_L1
-            + tr("Set the default locale. This will apply unless they are overridden later by the user.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Configure Clock") + "</b><br/>"_L1
-            + tr("If you have an Apple or a pure Unix computer, by default the system clock is set to Greenwich Meridian Time (GMT) or Coordinated Universal Time (UTC)."
-                " To change this, check the \"<b>System clock uses local time</b>\" box.") + "</p>"_L1
-            "<p>"_L1 + tr("The system boots with the timezone preset to GMT/UTC."
-                " To change the timezone, after you reboot into the new installation, right click on the clock in the Panel and select Properties.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Service Settings") + "</b><br/>"_L1
-            + tr("Most users should not change the defaults."
-                " Users with low-resource computers sometimes want to disable unneeded services in order to keep the RAM usage as low as possible."
-                " Make sure you know what you are doing!"));
-        break;
-
     case Step::TIPS:
         gui.textHelp->setText("<p><b>"_L1 + tr("Installation in Progress") + "</b><br/>"_L1
             + tr("%1 is installing. For a fresh install, this will probably take 3-20 minutes, depending on the speed of your system and the size of any partitions you are reformatting.").arg(PROJECTNAME)
@@ -1447,10 +1429,14 @@ void MInstall::gotoPage(int next) noexcept
     if (oobe && !configurationLoaded && next >= Step::SERVICES && next <= Step::OLDHOME) {
         loadConfig(2);
     }
-    if (auto *form = terminalForm(curr); form && curr != next) form->clearError();
+    if (auto *form = terminalForm(curr); form && curr != next) form->leave();
 
     const auto form = forms.constFind(next);
-    if (curr != next && form != forms.cend() && form->onEnter) form->onEnter();
+    if (curr != next && form != forms.cend()) {
+        if (form->onEnter) form->onEnter();
+        if (form->gui && !nextFocus && form->page->initialFocus)
+            nextFocus = form->gui->editorFor(form->page->initialFocus);
+    }
 
     // Track current page for TUI rendering
     currentPageIndex = next;
@@ -2067,104 +2053,6 @@ void MInstall::setupPageBootTUI() noexcept
     tui_focusBootField = 0;
 }
 
-void MInstall::setupPageLocalizationTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageLocalization...";
-
-    // Title label
-    tui_labelLocaleTitle = new ui::QLabel();
-    tui_labelLocaleTitle->setPosition(2, 2);
-    tui_labelLocaleTitle->setText(tr("Localization Settings"));
-    tui_labelLocaleTitle->show();
-
-    // Locale selection
-    tui_labelLocale = new ui::QLabel();
-    tui_labelLocale->setPosition(4, 2);
-    tui_labelLocale->setText(tr("Locale:"));
-    tui_labelLocale->show();
-
-    tui_comboLocale = new ui::QComboBox();
-    tui_comboLocale->setPosition(4, 20);
-    tui_comboLocale->setWidth(50);
-    tui_comboLocale->show();
-
-    // Time Area selection
-    tui_labelTimeArea = new ui::QLabel();
-    tui_labelTimeArea->setPosition(6, 2);
-    tui_labelTimeArea->setText(tr("Time Area:"));
-    tui_labelTimeArea->show();
-
-    tui_comboTimeArea = new ui::QComboBox();
-    tui_comboTimeArea->setPosition(6, 20);
-    tui_comboTimeArea->setWidth(50);
-    tui_comboTimeArea->show();
-
-    // Time Zone selection
-    tui_labelTimeZone = new ui::QLabel();
-    tui_labelTimeZone->setPosition(8, 2);
-    tui_labelTimeZone->setText(tr("Time Zone:"));
-    tui_labelTimeZone->show();
-
-    tui_comboTimeZone = new ui::QComboBox();
-    tui_comboTimeZone->setPosition(8, 20);
-    tui_comboTimeZone->setWidth(50);
-    tui_comboTimeZone->show();
-
-    tui_checkLocalClock = new ui::QCheckBox();
-    tui_checkLocalClock->setPosition(10, 2);
-    tui_checkLocalClock->setText(gui.checkLocalClock->text());
-    tui_checkLocalClock->setChecked(gui.checkLocalClock->isChecked());
-    tui_checkLocalClock->show();
-
-    tui_labelClockFormat = new ui::QLabel();
-    tui_labelClockFormat->setPosition(12, 2);
-    tui_labelClockFormat->setText(gui.labelClockFormat->text());
-    tui_labelClockFormat->show();
-
-    tui_clockButtonGroup = new qtui::TButtonGroup(this);
-    tui_radioClock24 = new ui::QRadioButton();
-    tui_radioClock24->setPosition(12, 20);
-    tui_radioClock24->setText(gui.radioClock24->text());
-    tui_radioClock24->setButtonGroup(nullptr, tui_clockButtonGroup);
-    tui_radioClock24->setChecked(gui.radioClock24->isChecked());
-    tui_radioClock24->show();
-
-    tui_radioClock12 = new ui::QRadioButton();
-    tui_radioClock12->setPosition(12, 32);
-    tui_radioClock12->setText(gui.radioClock12->text());
-    tui_radioClock12->setButtonGroup(nullptr, tui_clockButtonGroup);
-    tui_radioClock12->setChecked(gui.radioClock12->isChecked());
-    tui_radioClock12->show();
-
-    // Copy items from GUI combo boxes to TUI combo boxes
-    if (tui_comboLocale) {
-        for (int i = 0; i < gui.comboLocale->count(); ++i) {
-            tui_comboLocale->addItem(gui.comboLocale->itemText(i), gui.comboLocale->itemData(i));
-        }
-        tui_comboLocale->setCurrentIndex(gui.comboLocale->currentIndex());
-    }
-
-    if (tui_comboTimeArea) {
-        for (int i = 0; i < gui.comboTimeArea->count(); ++i) {
-            tui_comboTimeArea->addItem(gui.comboTimeArea->itemText(i), gui.comboTimeArea->itemData(i));
-        }
-        tui_comboTimeArea->setCurrentIndex(gui.comboTimeArea->currentIndex());
-    }
-
-    if (tui_comboTimeZone) {
-        for (int i = 0; i < gui.comboTimeZone->count(); ++i) {
-            tui_comboTimeZone->addItem(gui.comboTimeZone->itemText(i), gui.comboTimeZone->itemData(i));
-        }
-        tui_comboTimeZone->setCurrentIndex(gui.comboTimeZone->currentIndex());
-    }
-
-    tui_focusLocalization = 0;
-}
-
 void MInstall::setupPageReplaceTUI() noexcept
 {
     if (!ui::Context::isTUI()) {
@@ -2759,145 +2647,6 @@ void MInstall::renderPageBoot() noexcept
     // Render any open combo popup LAST so it appears on top of other widgets
     if (tui_comboBoot) {
         auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboBoot->tuiWidget());
-        if (tuiWidget && tuiWidget->isPopupVisible()) {
-            tuiWidget->renderPopup();
-        }
-    }
-}
-
-void MInstall::renderPageLocalization() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    if (tui_comboLocale && tui_comboLocale->count() != gui.comboLocale->count()) {
-        tui_comboLocale->clear();
-        for (int i = 0; i < gui.comboLocale->count(); ++i) {
-            tui_comboLocale->addItem(gui.comboLocale->itemText(i), gui.comboLocale->itemData(i));
-        }
-    }
-    if (tui_comboTimeArea && tui_comboTimeArea->count() != gui.comboTimeArea->count()) {
-        tui_comboTimeArea->clear();
-        for (int i = 0; i < gui.comboTimeArea->count(); ++i) {
-            tui_comboTimeArea->addItem(gui.comboTimeArea->itemText(i), gui.comboTimeArea->itemData(i));
-        }
-    }
-    if (tui_comboTimeZone && tui_comboTimeZone->count() != gui.comboTimeZone->count()) {
-        tui_comboTimeZone->clear();
-        for (int i = 0; i < gui.comboTimeZone->count(); ++i) {
-            tui_comboTimeZone->addItem(gui.comboTimeZone->itemText(i), gui.comboTimeZone->itemData(i));
-        }
-    }
-
-    if (tui_comboLocale) {
-        tui_comboLocale->setCurrentIndex(gui.comboLocale->currentIndex());
-    }
-    if (tui_comboTimeArea) {
-        tui_comboTimeArea->setCurrentIndex(gui.comboTimeArea->currentIndex());
-    }
-    if (tui_comboTimeZone) {
-        tui_comboTimeZone->setCurrentIndex(gui.comboTimeZone->currentIndex());
-    }
-    if (tui_checkLocalClock) {
-        tui_checkLocalClock->setChecked(gui.checkLocalClock->isChecked());
-    }
-    if (tui_radioClock24) {
-        tui_radioClock24->setChecked(gui.radioClock24->isChecked());
-    }
-    if (tui_radioClock12) {
-        tui_radioClock12->setChecked(gui.radioClock12->isChecked());
-    }
-
-    // Render title
-    if (tui_labelLocaleTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelLocaleTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_labelLocale) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelLocale->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_comboLocale) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboLocale->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelTimeArea) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelTimeArea->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_comboTimeArea) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboTimeArea->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelTimeZone) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelTimeZone->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_comboTimeZone) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboTimeZone->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_checkLocalClock) {
-        auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkLocalClock->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelClockFormat) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelClockFormat->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_radioClock24) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioClock24->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_radioClock12) {
-        auto* tuiWidget = dynamic_cast<qtui::TRadioButton*>(tui_radioClock12->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    mvaddstr(13, 2, tr("F2: Service settings").toUtf8().constData());
-
-    // Instructions
-    mvprintw(14, 2, "TAB/UP/DOWN: navigate | SPACE: expand | ENTER: select/continue");
-
-    // Render any open combo popup LAST so it appears on top of other widgets
-    if (tui_comboLocale) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboLocale->tuiWidget());
-        if (tuiWidget && tuiWidget->isPopupVisible()) {
-            tuiWidget->renderPopup();
-        }
-    }
-    if (tui_comboTimeArea) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboTimeArea->tuiWidget());
-        if (tuiWidget && tuiWidget->isPopupVisible()) {
-            tuiWidget->renderPopup();
-        }
-    }
-    if (tui_comboTimeZone) {
-        auto* tuiWidget = dynamic_cast<qtui::TComboBox*>(tui_comboTimeZone->tuiWidget());
         if (tuiWidget && tuiWidget->isPopupVisible()) {
             tuiWidget->renderPopup();
         }
@@ -3562,8 +3311,6 @@ void MInstall::renderCurrentPage() noexcept
         renderPageBoot();
     } else if (currentPageIndex == Step::SWAP) {
         renderPageSwap();
-    } else if (currentPageIndex == Step::LOCALIZATION) {
-        renderPageLocalization();
     } else if (currentPageIndex == Step::TIPS) {
         renderPageTips();
     } else if (currentPageIndex == Step::END) {
@@ -3571,6 +3318,12 @@ void MInstall::renderCurrentPage() noexcept
     } else {
         mvprintw(5, 5, "Page %d - TUI rendering not yet implemented", currentPageIndex);
     }
+}
+
+void MInstall::advanceTui() noexcept
+{
+    if (terminalForm(currentPageIndex)) gotoPage(currentPageIndex + 1);
+    else handleInput('\n');
 }
 
 void MInstall::handleInput(int key) noexcept
@@ -3581,6 +3334,7 @@ void MInstall::handleInput(int key) noexcept
 
     // Handle input based on current page
     if (auto *form = terminalForm(currentPageIndex)) {
+        if (form->handleControlKey(key)) return;
         if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !form->editingText())) {
             gotoPage(currentPageIndex - 1);
         } else if (key == '\n' || key == KEY_ENTER) {
@@ -4564,133 +4318,6 @@ void MInstall::handleInput(int key) noexcept
 
         ensureFocus();
         applyFocus();
-    } else if (currentPageIndex == Step::LOCALIZATION) {
-        // pageLocalization: TAB to switch controls, UP/DOWN to select items
-        qtui::TComboBox* combos[3] = {nullptr, nullptr, nullptr};
-        qtui::TCheckBox* localClock = nullptr;
-        qtui::TRadioButton* radios[2] = {nullptr, nullptr};
-
-        if (tui_comboLocale) {
-            combos[0] = dynamic_cast<qtui::TComboBox*>(tui_comboLocale->tuiWidget());
-        }
-        if (tui_comboTimeArea) {
-            combos[1] = dynamic_cast<qtui::TComboBox*>(tui_comboTimeArea->tuiWidget());
-        }
-        if (tui_comboTimeZone) {
-            combos[2] = dynamic_cast<qtui::TComboBox*>(tui_comboTimeZone->tuiWidget());
-        }
-        if (tui_checkLocalClock) {
-            localClock = dynamic_cast<qtui::TCheckBox*>(tui_checkLocalClock->tuiWidget());
-        }
-        if (tui_radioClock24) {
-            radios[0] = dynamic_cast<qtui::TRadioButton*>(tui_radioClock24->tuiWidget());
-        }
-        if (tui_radioClock12) {
-            radios[1] = dynamic_cast<qtui::TRadioButton*>(tui_radioClock12->tuiWidget());
-        }
-
-        auto isFocusable = [&](int index) -> bool {
-            switch (index) {
-                case 0: return combos[0] && combos[0]->isEnabled();
-                case 1: return combos[1] && combos[1]->isEnabled();
-                case 2: return combos[2] && combos[2]->isEnabled();
-                case 3: return localClock && localClock->isEnabled();
-                case 4: return radios[0] && radios[0]->isEnabled();
-                case 5: return radios[1] && radios[1]->isEnabled();
-                default: return false;
-            }
-        };
-
-        auto moveFocus = [&](int delta) {
-            int idx = tui_focusLocalization;
-            for (int i = 0; i < 6; ++i) {
-                idx = (idx + delta + 6) % 6;
-                if (isFocusable(idx)) {
-                    tui_focusLocalization = idx;
-                    break;
-                }
-            }
-        };
-
-        auto syncTimeZoneList = [&]() {
-            if (!tui_comboTimeZone) {
-                return;
-            }
-            if (tui_comboTimeZone->count() != gui.comboTimeZone->count()) {
-                tui_comboTimeZone->clear();
-                for (int i = 0; i < gui.comboTimeZone->count(); ++i) {
-                    tui_comboTimeZone->addItem(gui.comboTimeZone->itemText(i), gui.comboTimeZone->itemData(i));
-                }
-            }
-            tui_comboTimeZone->setCurrentIndex(gui.comboTimeZone->currentIndex());
-        };
-
-        const bool comboFocused = (tui_focusLocalization <= 2 && combos[tui_focusLocalization]);
-        const bool comboPopupVisible = comboFocused && combos[tui_focusLocalization]->isPopupVisible();
-
-        if (key == KEY_F(2) && !comboPopupVisible) {
-            gotoPage(Step::SERVICES);
-            return;
-        }
-        if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
-            gotoPage(currentPageIndex - 1);
-            return;
-        } else if (comboFocused && (comboPopupVisible || key == KEY_UP || key == KEY_DOWN
-            || key == ' ' || key == '\n' || key == KEY_ENTER)) {
-            const bool wasPopupVisible = comboPopupVisible;
-            combos[tui_focusLocalization]->handleKey(key);
-            if (tui_focusLocalization == 0 && tui_comboLocale && gui.comboLocale) {
-                gui.comboLocale->setCurrentIndex(tui_comboLocale->currentIndex());
-                if (tui_radioClock24) tui_radioClock24->setChecked(gui.radioClock24->isChecked());
-                if (tui_radioClock12) tui_radioClock12->setChecked(gui.radioClock12->isChecked());
-            } else if (tui_focusLocalization == 1 && tui_comboTimeArea && gui.comboTimeArea) {
-                gui.comboTimeArea->setCurrentIndex(tui_comboTimeArea->currentIndex());
-                syncTimeZoneList();
-            } else if (tui_focusLocalization == 2 && tui_comboTimeZone && gui.comboTimeZone) {
-                gui.comboTimeZone->setCurrentIndex(tui_comboTimeZone->currentIndex());
-            }
-            // If popup was visible and we just selected an item, don't advance page
-            if (wasPopupVisible && (key == '\n' || key == KEY_ENTER)) {
-                return;
-            }
-        } else if (key == '\t') {
-            moveFocus(1);
-        } else if (key == KEY_DOWN) {
-            moveFocus(1);
-        } else if (key == KEY_UP) {
-            moveFocus(-1);
-        } else if (key == ' ') {
-            if (tui_focusLocalization == 3 && localClock) {
-                localClock->toggle();
-                gui.checkLocalClock->setChecked(localClock->isChecked());
-            } else if (tui_focusLocalization == 4 && radios[0]) {
-                radios[0]->setChecked(true);
-                gui.radioClock24->setChecked(true);
-            } else if (tui_focusLocalization == 5 && radios[1]) {
-                radios[1]->setChecked(true);
-                gui.radioClock12->setChecked(true);
-            }
-        }
-
-        if (key == '\n' || key == KEY_ENTER) {
-            const bool popupVisible = (combos[0] && combos[0]->isPopupVisible())
-                || (combos[1] && combos[1]->isPopupVisible())
-                || (combos[2] && combos[2]->isPopupVisible());
-            if (!popupVisible) {
-                gotoPage(currentPageIndex + 1);
-            }
-        }
-
-        if (!isFocusable(tui_focusLocalization)) {
-            moveFocus(1);
-        }
-
-        if (combos[0]) combos[0]->setFocus(tui_focusLocalization == 0);
-        if (combos[1]) combos[1]->setFocus(tui_focusLocalization == 1);
-        if (combos[2]) combos[2]->setFocus(tui_focusLocalization == 2);
-        if (localClock) localClock->setFocus(tui_focusLocalization == 3);
-        if (radios[0]) radios[0]->setFocus(tui_focusLocalization == 4);
-        if (radios[1]) radios[1]->setFocus(tui_focusLocalization == 5);
     } else if (currentPageIndex == Step::TIPS) {
         // pageTips: Allow toggling reboot checkbox during installation
         qtui::TCheckBox* rebootCheck = tui_checkTipsReboot
@@ -5037,69 +4664,6 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         }
 
         applyFocus();
-    } else if (currentPageIndex == Step::LOCALIZATION) {
-        qtui::TComboBox* combos[3] = {nullptr, nullptr, nullptr};
-        qtui::TCheckBox* localClock = nullptr;
-        qtui::TRadioButton* radios[2] = {nullptr, nullptr};
-
-        if (tui_comboLocale) {
-            combos[0] = dynamic_cast<qtui::TComboBox*>(tui_comboLocale->tuiWidget());
-        }
-        if (tui_comboTimeArea) {
-            combos[1] = dynamic_cast<qtui::TComboBox*>(tui_comboTimeArea->tuiWidget());
-        }
-        if (tui_comboTimeZone) {
-            combos[2] = dynamic_cast<qtui::TComboBox*>(tui_comboTimeZone->tuiWidget());
-        }
-        if (tui_checkLocalClock) {
-            localClock = dynamic_cast<qtui::TCheckBox*>(tui_checkLocalClock->tuiWidget());
-        }
-        if (tui_radioClock24) {
-            radios[0] = dynamic_cast<qtui::TRadioButton*>(tui_radioClock24->tuiWidget());
-        }
-        if (tui_radioClock12) {
-            radios[1] = dynamic_cast<qtui::TRadioButton*>(tui_radioClock12->tuiWidget());
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (combos[i] && combos[i]->handleMouse(mouseY, mouseX)) {
-                tui_focusLocalization = i;
-                if (i == 0) gui.comboLocale->setCurrentIndex(combos[0]->currentIndex());
-                if (i == 1) gui.comboTimeArea->setCurrentIndex(combos[1]->currentIndex());
-                if (i == 2) gui.comboTimeZone->setCurrentIndex(combos[2]->currentIndex());
-                if (i == 1 && tui_comboTimeZone) {
-                    if (tui_comboTimeZone->count() != gui.comboTimeZone->count()) {
-                        tui_comboTimeZone->clear();
-                        for (int j = 0; j < gui.comboTimeZone->count(); ++j) {
-                            tui_comboTimeZone->addItem(gui.comboTimeZone->itemText(j), gui.comboTimeZone->itemData(j));
-                        }
-                    }
-                    tui_comboTimeZone->setCurrentIndex(gui.comboTimeZone->currentIndex());
-                }
-                break;
-            }
-        }
-        if (localClock && localClock->handleMouse(mouseY, mouseX)) {
-            tui_focusLocalization = 3;
-            gui.checkLocalClock->setChecked(localClock->isChecked());
-        }
-        for (int i = 0; i < 2; ++i) {
-            if (radios[i] && radios[i]->handleMouse(mouseY, mouseX)) {
-                tui_focusLocalization = 4 + i;
-                if (i == 0) gui.radioClock24->setChecked(true);
-                if (i == 1) gui.radioClock12->setChecked(true);
-                break;
-            }
-        }
-
-        for (int i = 0; i < 3; ++i) {
-            if (combos[i]) {
-                combos[i]->setFocus(i == tui_focusLocalization);
-            }
-        }
-        if (localClock) localClock->setFocus(tui_focusLocalization == 3);
-        if (radios[0]) radios[0]->setFocus(tui_focusLocalization == 4);
-        if (radios[1]) radios[1]->setFocus(tui_focusLocalization == 5);
     } else if (currentPageIndex == Step::BOOT) {
         qtui::TCheckBox* bootInstall = tui_checkBootInstall
             ? dynamic_cast<qtui::TCheckBox*>(tui_checkBootInstall->tuiWidget())

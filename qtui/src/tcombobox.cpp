@@ -69,13 +69,13 @@ void TComboBox::clear() noexcept
 
 void TComboBox::setCurrentIndex(int index) noexcept
 {
-    if (index < 0 || index >= items.size()) return;
+    if (index < -1 || index >= items.size()) return;
     
     if (currentIdx != index) {
         currentIdx = index;
-        highlightIdx = index;
+        highlightIdx = qMax(0, index);
         emit currentIndexChanged(index);
-        emit currentTextChanged(items[index].text);
+        emit currentTextChanged(currentText());
     }
 }
 
@@ -267,7 +267,8 @@ bool TComboBox::handleMouse(int mouseY, int mouseX) noexcept
         for (int i = 0; i < maxItems; ++i) {
             int itemRow = popupRow + 1 + i;
             if (mouseY == itemRow && mouseX >= col && mouseX < col + displayWidth) {
-                selectItem(i);
+                const int offset = qBound(0, highlightIdx - 3, int(items.size()) - maxItems);
+                selectItem(offset + i);
                 return true;
             }
         }
@@ -283,7 +284,7 @@ bool TComboBox::handleKey(int key) noexcept
     if (key == ' ' || key == '\n' || key == KEY_ENTER) {
         if (popupVisible) {
             selectItem(highlightIdx);
-        } else {
+        } else if (!items.isEmpty()) {
             highlightIdx = currentIdx >= 0 ? currentIdx : 0;
             showPopup();
         }

@@ -3,6 +3,9 @@
 #include "qtui/tlineedit.h"
 #include "qtui/tradiobutton.h"
 #include "tuiform.h"
+#include "choicebinding.h"
+#include "qtui/tcombobox.h"
+#include "qtui/tpushbutton.h"
 #include <ncurses.h>
 
 namespace ui {
@@ -13,7 +16,7 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
     int line = 0;
     for (FormField *field : page.fields) {
         if (!field->visible) continue;
-        if (!field->choices.isEmpty()) {
+        if (!field->dropdown && !field->choices.isEmpty()) {
             ++line; // Leave room for the question above the first option.
             for (int i = 0; i < field->choices.size(); ++i) {
                 Row row{field, line++, i == 0};
@@ -33,7 +36,18 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
         if (startsGroup) ++line;
         Row row{field, line, startsGroup};
         line += page.checkListColumns.isEmpty() ? 2 : 1;
-        if (field->isCheckBox()) {
+        if (field->activate) {
+            const QString shortcut = field->functionKey ? QStringLiteral(" (F%1)").arg(field->functionKey) : QString();
+            row.button = new qtui::TPushButton(field->label + shortcut);
+            row.button->setParent(this);
+            row.button->show();
+            connect(row.button, &qtui::TPushButton::clicked, field, field->activate);
+        } else if (field->dropdown) {
+            row.combo = new qtui::TComboBox();
+            row.combo->setParent(this);
+            bindComboBox(field, row.combo);
+            row.combo->show();
+        } else if (field->isCheckBox()) {
             auto *check = new qtui::TCheckBox(field->label);
             check->setParent(this);
             check->setChecked(field->value().toBool());
@@ -73,7 +87,7 @@ void TuiForm::render()
     if (focused >= 0 && !rows[focused].field->enabled) moveFocus(1);
     int labelWidth = 0;
     for (const Row &row : rows) {
-        if (row.edit) labelWidth = qMax(labelWidth, int(row.field->label.size()));
+        if (row.edit || row.combo) labelWidth = qMax(labelWidth, int(row.field->label.size()));
     }
     const int column = qMin(4 + labelWidth, qMax(4, COLS / 2));
     constexpr int firstRow = 4;
@@ -104,6 +118,18 @@ void TuiForm::render()
             row.edit->setWidth(qBound(1, COLS - column - 3, 30));
             row.edit->setFocus(i == focused);
             row.edit->render();
+        } else if (row.combo) {
+            mvaddstr(y, 2, row.field->label.left(column - 3).toUtf8().constData());
+            row.combo->setPosition(y, column);
+            row.combo->setWidth(qBound(6, COLS - column - 3, 32));
+            row.combo->setEnabled(row.field->enabled);
+            row.combo->setFocus(i == focused);
+            row.combo->render();
+        } else if (row.button) {
+            row.button->setPosition(y, 2);
+            row.button->setEnabled(row.field->enabled);
+            row.button->setFocus(i == focused);
+            row.button->render();
         } else if (row.radio) {
             const FormChoice &choice = row.field->choices.at(row.choice);
             row.radio->setText(choice.label.left(qMax(0, COLS - 7)));
@@ -129,6 +155,7 @@ void TuiForm::render()
         const QString hint = QCoreApplication::translate("TuiForm", "TAB to switch fields, SPACE to toggle, ENTER to continue");
         mvaddnstr(LINES - 2, 2, hint.toUtf8().constData(), COLS - 3);
     }
+    if (popupOpen()) rows[focused].combo->renderPopup();
     if (editingText()) rows[focused].edit->showCursor();
     else curs_set(0);
 }
@@ -136,6 +163,35 @@ void TuiForm::render()
 bool TuiForm::editingText() const
 {
     return focused >= 0 && rows[focused].edit;
+}
+
+void TuiForm::leave()
+{
+    clearError();
+    if (popupOpen()) rows[focused].combo->hidePopup();
+}
+
+bool TuiForm::popupOpen() const
+{
+    return focused >= 0 && rows[focused].combo && rows[focused].combo->isPopupVisible();
+}
+
+bool TuiForm::handleControlKey(int key)
+{
+    if (popupOpen()) {
+        rows[focused].combo->handleKey(key);
+        return true;
+    }
+    for (const Row &row : rows) {
+        if (row.field->enabled && row.button && row.field->functionKey && key == KEY_F(row.field->functionKey)) {
+            row.button->click();
+            return true;
+        }
+    }
+    if (focused < 0 || !rows[focused].field->enabled) return false;
+    if (auto *combo = rows[focused].combo) return combo->handleKey(key);
+    if (auto *button = rows[focused].button) return button->handleKey(key);
+    return false;
 }
 
 void TuiForm::moveFocus(int direction)
@@ -158,16 +214,21 @@ void TuiForm::handleKey(int key)
     else if (key == KEY_BTAB || key == KEY_UP) moveFocus(-1);
     else if (editingText()) rows[focused].edit->handleKey(key);
     else if (focused >= 0 && rows[focused].radio) rows[focused].radio->handleKey(key);
-    else if (focused >= 0) rows[focused].check->handleKey(key);
+    else if (focused >= 0 && rows[focused].check) rows[focused].check->handleKey(key);
 }
 
 void TuiForm::handleMouse(int y, int x)
 {
+    if (popupOpen()) {
+        if (!rows[focused].combo->handleMouse(y, x)) rows[focused].combo->hidePopup();
+        return;
+    }
     for (int i = 0; i < rows.size(); ++i) {
         const Row &row = rows[i];
         if (!row.visible || !row.field->enabled) continue;
         if ((row.edit && row.edit->handleMouse(y, x)) || (row.check && row.check->handleMouse(y, x))
-            || (row.radio && row.radio->handleMouse(y, x))) {
+            || (row.radio && row.radio->handleMouse(y, x)) || (row.combo && row.combo->handleMouse(y, x))
+            || (row.button && row.button->handleMouse(y, x))) {
             focused = i;
             clearError();
             return;

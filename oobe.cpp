@@ -20,6 +20,7 @@
  * This file is part of the gazelle-installer.
  ***************************************************************************/
 
+#include <algorithm>
 #include <utility>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -52,6 +53,14 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     workgroup(u"Workgroup"_s, QCoreApplication::translate("MeInstall", "Workgroup:"),
         QCoreApplication::translate("MeInstall", "Workgroup"), QCoreApplication::translate("MInstall", "Workgroup")),
     network{QCoreApplication::translate("MeInstall", "Computer Network Names"), {&computerName, &domain, &samba, &workgroup}},
+    locale(u"Locale"_s, QCoreApplication::translate("MeInstall", "Locale:"), QString()),
+    area({}, QCoreApplication::translate("MInstall", "Time Area:"), QString()),
+    zone(u"Timezone"_s, QCoreApplication::translate("MeInstall", "Timezone:"), QString()),
+    localClock(u"LocalClock"_s, QCoreApplication::translate("MeInstall", "System clock uses local time"), false),
+    clockHours(u"ClockHours"_s, QCoreApplication::translate("MeInstall", "Format:"),
+        {{u"24"_s, QCoreApplication::translate("MeInstall", "13:57")}, {u"12"_s, QCoreApplication::translate("MeInstall", "1:57 PM")}}),
+    serviceButton(u"pushServices"_s, QCoreApplication::translate("MeInstall", "View"), QString()),
+    localization{QCoreApplication::translate("MeInstall", "Localization Defaults"), {&locale, &area, &zone, &localClock, &clockHours, &serviceButton}},
     oldHomeAction(u"OldHomeAction"_s, QCoreApplication::translate("MeInstall", "What would you like to do with the old directory?"),
         {{u"Use"_s, QCoreApplication::translate("MeInstall", "Re-use it for this installation")},
          {u"Save"_s, QCoreApplication::translate("MeInstall", "Rename it and create a new directory")},
@@ -73,6 +82,7 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     appConf.setSection(u"OOBE"_s);
 
     computerName.setValue(appConf.getString(u"DefaultHostName"_s));
+    user.initialFocus = &userName;
     user.passwords = {&passUser, &passRoot};
     userName.requiredMessage = QCoreApplication::translate("MInstall", "Please fill in all required fields before continuing.");
     auto rootChanged = [this] {
@@ -113,8 +123,27 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
                 " does not need to be secure, such as a public terminal.") + "</p>"_L1;
     saveDesktop.description = QCoreApplication::translate("MeInstall", "Desktop modifications made in the live environment will be carried over to the installed OS");
     copyLiveUsb.description = QCoreApplication::translate("MeInstall", "Copy the contents of Live-usb-storage from the live medium to the installed system's home directory");
-    // timezone lists
-    connect(gui.comboTimeArea, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &Oobe::timeAreaIndexChanged);
+    localization.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Localization Defaults") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Set the default locale. This will apply unless they are overridden later by the user.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Configure Clock") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If you have an Apple or a pure Unix computer, by default the system clock is set to Greenwich Meridian Time (GMT) or Coordinated Universal Time (UTC)."
+                " To change this, check the \"<b>System clock uses local time</b>\" box.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The system boots with the timezone preset to GMT/UTC."
+                " To change the timezone, after you reboot into the new installation, right click on the clock in the Panel and select Properties.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Service Settings") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Most users should not change the defaults."
+                " Users with low-resource computers sometimes want to disable unneeded services in order to keep the RAM usage as low as possible."
+                " Make sure you know what you are doing!");
+    serviceButton.group = QCoreApplication::translate("MeInstall", "Service Settings (advanced)");
+    serviceButton.description = QCoreApplication::translate("MeInstall", "Adjust which services should run at startup");
+    serviceButton.functionKey = 2;
+    serviceButton.activate = [this] { emit servicesRequested(); };
+    clockHours.setValue(u"24"_s);
+    connect(&area, &ui::FormField::valueChanged, this, &Oobe::updateZones);
+    connect(&locale, &ui::FormField::valueChanged, this, [this] {
+        QLocale selected(locale.value().toString());
+        clockHours.setValue(selected.timeFormat().startsWith('h') ? u"12"_s : u"24"_s);
+    });
 
     //search top level zoneinfo folder rather than posix subfolder
     //posix subfolder doesn't existing in trixie/sid
@@ -126,39 +155,41 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
 
     timeZones = proc.readOutLines();
 
-    gui.comboTimeArea->clear();
+    QList<ui::FormChoice> areas;
+    QSet<QString> seen;
 
     for (const QString &zone : std::as_const(timeZones)) {
         const QString &area = zone.section('/', 0, 0);
-        if (gui.comboTimeArea->findData(QVariant(area)) < 0) {
+        if (!seen.contains(area)) {
+            seen.insert(area);
             QString text(area);
             if (area == "Indian"_L1 || area == "Pacific"_L1
                 || area == "Atlantic"_L1 || area == "Arctic"_L1) {
                 text.append(" Ocean");
             }
-            gui.comboTimeArea->addItem(text, area);
+            areas.append({area, text});
         }
     }
-    gui.comboTimeArea->model()->sort(0);
+    auto byLabel = [](const ui::FormChoice &a, const ui::FormChoice &b) { return a.label < b.label; };
+    std::sort(areas.begin(), areas.end(), byLabel);
+    const QString firstArea = areas.isEmpty() ? QString() : areas.first().value;
+    area.setOptions(std::move(areas), firstArea);
+    if (firstArea.isEmpty()) updateZones();
     // Guess if hardware clock is UTC or local time
     proc.shell(u"guess-hwclock"_s, nullptr, true);
-    if (proc.readOut() == "localtime"_L1) gui.checkLocalClock->setChecked(true);
+    if (proc.readOut() == "localtime"_L1) localClock.setValue(true);
 
     // locale list
-    connect(gui.comboLocale, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &Oobe::localeIndexChanged);
-    gui.comboLocale->clear();
     proc.shell(u"locale -a | grep -Ev '^(C|POSIX)\\.?' | grep -E 'utf8|UTF-8'"_s, nullptr, true);
     QStringList loclist = proc.readOutLines();
+    QList<ui::FormChoice> locales;
     for (QString &strloc : loclist) {
         strloc.replace("utf8"_L1, "UTF-8"_L1, Qt::CaseInsensitive);
         QLocale loc(strloc);
-        gui.comboLocale->addItem(loc.nativeTerritoryName() + " - "_L1 + loc.nativeLanguageName(), QVariant(strloc));
+        locales.append({strloc, loc.nativeTerritoryName() + " - "_L1 + loc.nativeLanguageName()});
     }
-    gui.comboLocale->model()->sort(0);
-    // default locale selection
-    int ixLocale = gui.comboLocale->findData(QVariant(QLocale::system().name() + ".UTF-8"_L1));
-    if (gui.comboLocale->currentIndex() != ixLocale) gui.comboLocale->setCurrentIndex(ixLocale);
-    else timeAreaIndexChanged(ixLocale);
+    std::sort(locales.begin(), locales.end(), byLabel);
+    locale.setOptions(std::move(locales), QLocale::system().name() + ".UTF-8"_L1);
 
     if (online) {
         saveDesktop.visible = false;
@@ -285,20 +316,20 @@ void Oobe::manageConfig(MSettings &config) noexcept
     network.manageConfig(config);
 
     // Localization page
-    config.setSection(u"Localization"_s, gui.pageLocalization);
-    config.manageComboBox(u"Locale"_s, gui.comboLocale, true);
-    config.manageCheckBox(u"LocalClock"_s, gui.checkLocalClock);
-    static constexpr const char *clockChoices[] = {"24", "12"};
-    QRadioButton *const clockRadios[] = {gui.radioClock24, gui.radioClock12};
-    config.manageRadios(u"ClockHours"_s, 2, clockChoices, clockRadios);
-    if (save) {
-        config.setString(u"Timezone"_s, gui.comboTimeZone->currentData().toString());
-    } else {
-        const int rc = selectTimeZone(config.getString(u"Timezone"_s, QTimeZone::systemTimeZoneId()));
-        if (rc == 1) config.markBadWidget(gui.comboTimeArea);
-        else if (rc == 2) config.markBadWidget(gui.comboTimeZone);
+    config.setSection(u"Localization"_s, gui.widgetStack->widget(Wizard::LOCALIZATION));
+    if (!save) {
+        const QString requested = config.getString(u"Timezone"_s, QTimeZone::systemTimeZoneId());
+        const QString region = requested.section('/', 0, 0);
+        if (area.choiceIndex(region) >= 0) {
+            area.setValue(region);
+            if (zone.choiceIndex(requested) >= 0) zone.setValue(requested);
+            else { zone.setConfigError(true); config.markBadWidget(nullptr); }
+        } else {
+            area.setConfigError(true);
+            config.markBadWidget(nullptr);
+        }
     }
-    config.manageComboBox(u"Timezone"_s, gui.comboTimeZone, true);
+    localization.manageConfig(config);
 
     // User Accounts page
     if (!haveSnapshotUserAccounts) {
@@ -518,26 +549,13 @@ void Oobe::setComputerName() const
     }
 }
 
-// return 0 = success, 1 = bad area, 2 = bad zone
-int Oobe::selectTimeZone(const QString &zone) const noexcept
-{
-    int index = gui.comboTimeArea->findData(QVariant(zone.section('/', 0, 0)));
-    if (index < 0) return 1;
-    gui.comboTimeArea->setCurrentIndex(index);
-    qApp->processEvents();
-    index = gui.comboTimeZone->findData(QVariant(zone));
-    if (index < 0) return 2;
-    gui.comboTimeZone->setCurrentIndex(index);
-    return 0;
-}
-
 void Oobe::setLocale() const
 {
     proc.log(__PRETTY_FUNCTION__, MProcess::LOG_MARKER);
 
     //locale
     qDebug() << "Update locale";
-    const QString langSetting = gui.comboLocale->currentData().toString();
+    const QString langSetting = locale.value().toString();
     if (!langSetting.isEmpty()) {
         QString updateLocale = u"/usr/bin/update-locale"_s;
         if (!QFileInfo(updateLocale).isExecutable()) {
@@ -561,7 +579,7 @@ void Oobe::setLocale() const
     QString papersize;
     QStringList letterpapersizedefualt = {u"en_US"_s, u"es_BO"_s, u"es_CO"_s,
         u"es_MX"_s, u"es_NI"_s, u"es_PA"_s, u"es_US"_s, u"es_VE"_s, u"fr_CA"_s, u"en_CA"_s };
-    if (containsAnySubstring(gui.comboLocale->currentData().toString(), letterpapersizedefualt)) {
+    if (containsAnySubstring(locale.value().toString(), letterpapersizedefualt)) {
         papersize = "letter"_L1;
     } else {
         papersize = "a4"_L1;
@@ -573,7 +591,7 @@ void Oobe::setLocale() const
         proc.shell("echo "_L1 + papersize + " >/etc/papersize"_L1);
     }
 
-    const QString &selTimeZone = gui.comboTimeZone->currentData().toString();
+    const QString &selTimeZone = zone.value().toString();
 
     // /etc/localtime is either a file or a symlink to a file in /usr/share/zoneinfo. Use the one selected by the user.
     //replace with link
@@ -588,7 +606,7 @@ void Oobe::setLocale() const
     proc.shell("echo "_L1 + selTimeZone + " > /etc/timezone"_L1);
 
     // Set clock to use LOCAL
-    if (gui.checkLocalClock->isChecked()) {
+    if (localClock.value().toBool()) {
         proc.shell(u"echo '0.0 0 0.0\n0\nLOCAL' > /etc/adjtime"_s);
     } else {
         proc.shell(u"echo '0.0 0 0.0\n0\nUTC' > /etc/adjtime"_s);
@@ -624,7 +642,7 @@ void Oobe::setUserClockFormat(const QString &skelpath) const noexcept
         if (QFileInfo::exists(path)) proc.shell(cmd + path);
     };
 
-    if (gui.radioClock12->isChecked()) {
+    if (clockHours.value() == "12"_L1) {
         //mx systems
         sedIfExists("sed -i '/data0=/c\\data0=%l:%M' "_L1, skelpath + "/.config/xfce4/panel/xfce4-orageclock-plugin-1.rc"_L1);
         sedIfExists("sed -i '/time_format=/c\\time_format=%l:%M' "_L1, skelpath + "/.config/xfce4/panel/datetime-1.rc"_L1);
@@ -676,7 +694,8 @@ ui::FormError Oobe::validateUserInfo(bool automatic) const
     }
     if (!automatic) {
         auto confirmEmpty = [this](const QString &message) {
-            return ui::QMessageBox::question(gui.boxMain, tr("Are you sure you want to continue?"), message,
+            return ui::QMessageBox::warning(gui.boxMain, tr("Warning"),
+                message + "\n\n"_L1 + tr("Are you sure you want to continue?"),
                 ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) == ui::QMessageBox::Yes;
         };
         if (passUser.password.value().toString().isEmpty()
@@ -893,29 +912,16 @@ void Oobe::resetBlueman() const
     proc.exec(u"runuser"_s, {u"-l"_s, curUser, u"-c"_s, u"dconf reset /org/blueman/transfer/shared-path"_s}); //reset blueman path
 }
 
-/* Slots */
-
-void Oobe::localeIndexChanged(int index) const noexcept
+void Oobe::updateZones()
 {
-    // riot control
-    QLocale locale(gui.comboLocale->itemData(index).toString());
-    if (locale.timeFormat().startsWith('h')) gui.radioClock12->setChecked(true);
-    else gui.radioClock24->setChecked(true);
-}
-
-void Oobe::timeAreaIndexChanged(int index) const noexcept
-{
-    if (index < 0 || index >= gui.comboTimeArea->count()) return;
-    const QString &area = gui.comboTimeArea->itemData(index).toString();
-    gui.comboTimeZone->clear();
-    for (const QString &zone : std::as_const(timeZones)) {
-        if (zone.startsWith(area)) {
-            QString text(QString(zone).section('/', 1));
-            text.replace('_', ' ');
-            gui.comboTimeZone->addItem(text, QVariant(zone));
-        }
+    const QString prefix = area.value().toString() + '/';
+    QList<ui::FormChoice> zones;
+    for (const QString &name : std::as_const(timeZones)) {
+        if (name.startsWith(prefix)) zones.append({name, name.section('/', 1).replace('_', ' ')});
     }
-    gui.comboTimeZone->model()->sort(0);
+    std::sort(zones.begin(), zones.end(), [](const auto &a, const auto &b) { return a.label < b.label; });
+    const QString selected = zones.isEmpty() ? QString() : zones.first().value;
+    zone.setOptions(std::move(zones), selected);
 }
 
 /* Helpers*/

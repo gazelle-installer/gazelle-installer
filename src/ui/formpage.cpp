@@ -21,6 +21,22 @@ FormField::FormField(const QString &key, const QString &label, QList<FormChoice>
 {
 }
 
+int FormField::choiceIndex(const QString &value) const
+{
+    for (int i = 0; i < choices.size(); ++i) {
+        if (choices.at(i).value == value) return i;
+    }
+    return -1;
+}
+
+void FormField::setOptions(QList<FormChoice> options, const QString &selected)
+{
+    dropdown = true;
+    choices = std::move(options);
+    emit optionsChanged();
+    setValue(choiceIndex(selected) >= 0 ? selected : QString());
+}
+
 PasswordFields::PasswordFields(const QString &key, const QString &label, const QString &repeatLabel, int minimum, int limit)
     : password(key, label, QString()), repeat({}, repeatLabel, QString()), minimum(minimum)
 {
@@ -65,7 +81,7 @@ FormError FormPage::inputError() const
 const FormField *FormPage::missingChoice() const
 {
     for (const FormField *field : fields) {
-        if (field->enabled && !field->choices.isEmpty() && field->value().toString().isEmpty()) return field;
+        if (field->enabled && !field->dropdown && !field->choices.isEmpty() && field->value().toString().isEmpty()) return field;
     }
     return nullptr;
 }
@@ -99,18 +115,18 @@ void FormPage::manageConfig(MSettings &config) const
 {
     for (auto *pair : passwords) pair->load(config);
     for (FormField *field : fields) {
-        if (field->passwordLimit) continue;
-        if (!field->choices.isEmpty()) {
+        if (field->passwordLimit || field->key.isEmpty() || field->activate) continue;
+        if (field->dropdown || !field->choices.isEmpty()) {
             const QString selected = field->value().toString();
             if (config.isSave()) {
-                if (!selected.isEmpty()) config.setString(field->key, selected);
+                if (field->dropdown || !selected.isEmpty()) config.setString(field->key, selected);
             } else if (config.contains(field->key)) {
                 const QString value = config.getString(field->key);
                 const auto match = std::find_if(field->choices.cbegin(), field->choices.cend(), [&](const FormChoice &choice) {
                     return value.compare(choice.value, Qt::CaseInsensitive) == 0;
                 });
                 if (match == field->choices.cend()) {
-                    field->setValue(QString());
+                    if (!field->dropdown) field->setValue(QString());
                     field->setConfigError(true);
                     config.markBadWidget(nullptr);
                 } else {

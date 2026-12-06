@@ -42,11 +42,15 @@ public:
     void cancelServiceSelection();
     void setService(const QString &service, bool enabled) const;
     const ui::FormPage &oldHomePage() const { return oldHome; }
+    const ui::FormPage &localizationPage() const { return localization; }
     const ui::FormPage &networkPage() const { return network; }
     ui::FormError validateNetwork();
     const ui::FormPage &userPage() const { return user; }
     QString username() const { return userName.value().toString(); }
     ui::FormError validateUserInfo(bool automatic) const;
+
+signals:
+    void servicesRequested();
 
 private:
     class MProcess &proc;
@@ -58,6 +62,8 @@ private:
     ui::FormField workgroup;
     ui::FormPage network;
     ui::FormPage services;
+    ui::FormField locale, area, zone, localClock, clockHours, serviceButton;
+    ui::FormPage localization;
     ui::FormField oldHomeAction;
     ui::FormPage oldHome;
     QHash<QString, bool> serviceSelectionOnEntry;
@@ -74,7 +80,7 @@ private:
     QString curUser, curHome;
 
     void buildServiceList(class MIni &appconf) noexcept;
-    int selectTimeZone(const QString &zone) const noexcept;
+    void updateZones();
     void resetBlueman() const;
     void setComputerName() const;
     void setLocale() const;
@@ -83,9 +89,6 @@ private:
     void setUserInfo() const;
     bool replaceStringInFile(const QString &oldtext, const QString &newtext, const QString &filepath) const noexcept;
     bool containsAnySubstring(const QString& mainString, const QStringList& substrings) const noexcept;
-    // Slots
-    void localeIndexChanged(int index) const noexcept;
-    void timeAreaIndexChanged(int index) const noexcept;
 };
 
 #endif // OOBE_H
