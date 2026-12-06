@@ -119,9 +119,8 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
     moveFocus(1);
 }
 
-void TuiForm::render()
+void TuiForm::render(int lastRow)
 {
-    mvaddstr(2, 2, title.toUtf8().constData());
     if (tree) {
         QStringList actions{introduction ? introduction() : QString(), QString()};
         auto appendChildren = [&](auto &self, const QModelIndex &parent, int depth) -> void {
@@ -141,7 +140,6 @@ void TuiForm::render()
     }
     const int column = qMin(4 + labelWidth, qMax(4, COLS / 2));
     constexpr int firstRow = 4;
-    const int lastRow = LINES - 3;
     if (rows.isEmpty()) mvaddstr(firstRow, 2, emptyMessage.toUtf8().constData());
     if (focused >= 0) {
         const int focusLine = rows[focused].line;
@@ -203,19 +201,22 @@ void TuiForm::render()
         if (!row.enabled()) attroff(A_DIM);
     }
     if (!documentText.isEmpty()) renderDocument(rows.isEmpty() ? firstRow : firstRow + rows.last().line + 2 - scroll, lastRow);
-    if (!message.isEmpty()) {
-        const int errorRow = rows.isEmpty() ? firstRow : firstRow + rows.last().line - scroll + 2;
-        mvaddstr(qMin(LINES - 2, errorRow), 2, message.toUtf8().constData());
-    } else if ((!terminalHint.isEmpty() || focused >= 0) && LINES - 2 >= firstRow && COLS > 3) {
-        const QString hint = focused >= 0 && rows[focused].field->kind == FormField::Kind::Number && !rows[focused].field->description.isEmpty()
-            ? rows[focused].field->description.simplified()
-            : terminalHint.isEmpty()
-            ? QCoreApplication::translate("TuiForm", "TAB to switch fields, SPACE to toggle, ENTER to continue") : terminalHint;
-        mvaddnstr(LINES - 2, 2, hint.toUtf8().constData(), COLS - 3);
-    }
     if (popupOpen()) rows[focused].combo->renderPopup();
     if (editingText()) rows[focused].edit->showCursor();
     else curs_set(0);
+}
+
+QList<TuiForm::HintLine> TuiForm::footer() const
+{
+    if (!message.isEmpty()) return {{{message}}};
+    if (focused >= 0) {
+        const auto *field = rows[focused].field;
+        if (field->kind == FormField::Kind::Number && !field->description.isEmpty())
+            return {{{field->description.simplified()}}};
+        if (terminalHint.isEmpty())
+            return {{{QCoreApplication::translate("TuiForm", "TAB to switch fields, SPACE to toggle, ENTER to continue")}}};
+    }
+    return {{{terminalHint}}};
 }
 
 void TuiForm::renderDocument(int top, int bottom)

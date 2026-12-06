@@ -4,6 +4,8 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QGroupBox>
+#include <QStackedWidget>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -12,6 +14,7 @@
 #include <QTemporaryDir>
 #include <QTextBrowser>
 #include <QTreeWidget>
+#include <QTimer>
 #include <cstdio>
 
 #include "bootman.h"
@@ -20,6 +23,7 @@
 #include "msettings.h"
 #include "ui/context.h"
 #include "ui/qtform.h"
+#include "ui/tuishell.h"
 #include <ncurses.h>
 
 using Wizard::Step;
@@ -230,6 +234,23 @@ static ui::FormField *findField(const MInstall &window, Step step, const QString
     qFatal("Missing field '%s' on step %d", qPrintable(configKey), int(step));
 }
 
+static void checkCountdownCancel(MInstall &window, bool tui)
+{
+    if (tui) {
+        if (ungetch('c') == ERR) qFatal("Could not queue countdown cancellation");
+    } else {
+        QTimer::singleShot(0, &window, [&window] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->parentWidget() != &window || dialog->windowTitle() != "Restarting")
+                qFatal("Expected modal restart countdown");
+            auto *cancel = dialog->findChild<QPushButton *>();
+            if (!cancel || cancel->text() != "Cancel Restart") qFatal("Missing countdown cancel button");
+            cancel->click();
+        });
+    }
+    if (window.frontend().confirmRebootCountdown()) qFatal("Cancelled restart was accepted");
+}
+
 static void checkQtLiveNext(MInstall &window)
 {
     window.gotoPage(Step::SWAP); // Back from Network.
@@ -247,18 +268,19 @@ static void checkQtLiveNext(MInstall &window)
 
 static void checkPendingSwapSize(MInstall &window)
 {
+    auto &terminal = dynamic_cast<TuiShell &>(window.frontend());
     auto *size = findField(window, Step::SWAP, "Size");
     // The test has no target disks. Enable just the numeric editor independently of the swap path.
     size->setEnabled(true);
     size->setRange(1, 5);
     size->setValue(2);
-    window.handleInput('\t');
-    window.renderCurrentPage();
-    window.handleInput(KEY_BACKSPACE);
-    window.handleInput('9');
+    terminal.handleInput('\t');
+    terminal.renderCurrentPage();
+    terminal.handleInput(KEY_BACKSPACE);
+    terminal.handleInput('9');
     if (window.canGoNext() || !size->inputInvalid() || size->value().toInt() != 2)
         qFatal("Out-of-range Swap input should block Next and keep the committed size");
-    window.advanceTui();
+    terminal.advance();
     if (window.getCurrentPage() != Step::SWAP) qFatal("Advanced with invalid Swap input");
     // A changed range can accept the pending text without another keystroke.
     size->setRange(1, 30);
@@ -266,12 +288,12 @@ static void checkPendingSwapSize(MInstall &window)
         qFatal("Widening the range did not commit the displayed Swap size");
     size->setRange(1, 5);
     if (!window.canGoNext() || size->value().toInt() != 5) qFatal("Narrowing the range did not clamp the size");
-    window.handleInput('9');
+    terminal.handleInput('9');
     if (window.canGoNext()) qFatal("Expected an invalid edit before leaving Swap");
     size->setEnabled(false);
-    window.advanceTui();
+    terminal.advance();
     if (window.getCurrentPage() != Step::NETWORK || size->inputInvalid()) qFatal("Leaving Swap did not discard pending input");
-    window.handleInput(MInstall::TUI_KEY_ALT_LEFT);
+    terminal.handleInput(TuiShell::AltLeft);
     if (window.getCurrentPage() != Step::SWAP || !window.canGoNext()) qFatal("Could not return to Swap");
 }
 
@@ -321,7 +343,9 @@ int main(int argc, char **argv)
         auto *stack = window.findChild<QStackedWidget *>("widgetStack");
         const auto names = Wizard::pageNames();
         if (!stack || stack->count() != names.size()) qFatal("Incomplete wizard page registration");
-        WizardHost &host = window;
+        WizardHost &host = window.frontend();
+        auto *terminalShell = dynamic_cast<TuiShell *>(&window.frontend());
+        if (bool(terminalShell) != tui) qFatal("Incorrect frontend");
         auto *mainBox = window.findChild<QWidget *>("boxMain");
         if (!mainBox || host.dialogParent() != (tui ? nullptr : mainBox)) qFatal("Incorrect dialog parent");
         {
@@ -353,18 +377,19 @@ int main(int argc, char **argv)
         auto next = [&] {
             if (tui) {
                 if (!window.canGoNext()) qFatal("Next disabled on %s", qPrintable(stack->currentWidget()->objectName()));
-                window.advanceTui();
+                terminalShell->advance();
             } else {
                 window.findChild<QPushButton *>("pushNext")->click();
             }
         };
         auto back = [&] {
-            if (tui) window.handleInput(MInstall::TUI_KEY_ALT_LEFT);
+            if (tui) terminalShell->handleInput(TuiShell::AltLeft);
             else window.findChild<QPushButton *>("pushBack")->click();
         };
 
         const Step start = mode == "oobe" ? Step::TERMS : Step::SWAP;
         expect(start);
+        if (mode == "regular") checkCountdownCancel(window, tui);
         if (tui && mode == "regular") checkPendingSwapSize(window);
         QObject::connect(stack, &QStackedWidget::currentChanged, &window, [&](int page) { visited << page; });
         next();
@@ -378,15 +403,15 @@ int main(int argc, char **argv)
             next();
             expect(Step::NETWORK);
             if (tui && mode == "regular") {
-                window.handleInput('!');
+                terminalShell->handleInput('!');
                 next();
                 expect(Step::NETWORK);
-                window.handleInput(KEY_BACKSPACE);
+                terminalShell->handleInput(KEY_BACKSPACE);
             }
             next();
             expect(Step::LOCALIZATION);
             auto services = [&] {
-                if (tui) window.handleInput(KEY_F(2));
+                if (tui) terminalShell->handleInput(KEY_F(2));
                 else window.findChild<QPushButton *>("pushServices")->click();
                 expect(Step::SERVICES);
             };
@@ -399,7 +424,7 @@ int main(int argc, char **argv)
             if (tui && mode == "regular") {
                 next();
                 expect(Step::USER);
-                window.handleInput('!');
+                terminalShell->handleInput('!');
                 next();
                 expect(Step::USER);
                 back();

@@ -17,7 +17,6 @@
  ****************************************************************************/
 
 #include <cmath>
-#include <cstring>
 #include "tuipartitions.h"
 #include "crypto.h"
 #include "qtui/tpushbutton.h"
@@ -33,7 +32,6 @@ TuiPartitions::TuiPartitions(PartMan &model, Crypto &encryption, QObject *parent
 {
     tui_buttonPartitionsApply = new qtui::TPushButton(QCoreApplication::translate("MInstall", "Apply"));
     tui_buttonPartitionsApply->setParent(this);
-    tui_buttonPartitionsApply->setPosition(19, 2);
     tui_buttonPartitionsApply->show();
     connect(tui_buttonPartitionsApply, &qtui::TPushButton::clicked, this, &TuiPartitions::apply);
     tui_partitionLabelEdit = new qtui::TLineEdit();
@@ -57,9 +55,8 @@ void TuiPartitions::leave()
     tui_unlockError.clear();
 }
 
-void TuiPartitions::render()
+void TuiPartitions::render(int lastRow)
 {
-    mvaddstr(1, 2, partman->partitionPage().title.toUtf8().constData());
     // Build device list
     auto devices = partman->editableDevices();
 
@@ -91,17 +88,17 @@ void TuiPartitions::render()
 
     // Calculate visible rows
     const int startRow = 4;
-    const int maxVisibleRows = 12;
+    visibleRows = qBound(1, lastRow - startRow - 3, 12);
 
     // Adjust scroll
     if (tui_partitionRow < tui_partitionScroll) {
         tui_partitionScroll = tui_partitionRow;
-    } else if (tui_partitionRow >= tui_partitionScroll + maxVisibleRows) {
-        tui_partitionScroll = tui_partitionRow - maxVisibleRows + 1;
+    } else if (tui_partitionRow >= tui_partitionScroll + visibleRows) {
+        tui_partitionScroll = tui_partitionRow - visibleRows + 1;
     }
 
     // Render device rows
-    for (int i = 0; i < maxVisibleRows && (tui_partitionScroll + i) < static_cast<int>(devices.size()); ++i) {
+    for (int i = 0; i < visibleRows && (tui_partitionScroll + i) < static_cast<int>(devices.size()); ++i) {
         int idx = tui_partitionScroll + i;
         PartMan::Device *dev = devices[idx];
         int row = startRow + i;
@@ -217,8 +214,8 @@ void TuiPartitions::render()
     if (tui_partitionScroll > 0) {
         mvprintw(startRow - 1, 70, "▲ more");
     }
-    if (tui_partitionScroll + maxVisibleRows < static_cast<int>(devices.size())) {
-        mvprintw(startRow + maxVisibleRows, 70, "▼ more");
+    if (tui_partitionScroll + visibleRows < static_cast<int>(devices.size())) {
+        mvprintw(startRow + visibleRows, 70, "▼ more");
     }
 
     // Show editing dropdown if in edit mode
@@ -238,17 +235,16 @@ void TuiPartitions::render()
 
         // Draw popup box
         int popupRow = startRow + (tui_partitionRow - tui_partitionScroll) + 1;
-        int popupHeight = qMin(static_cast<int>(options.size()), 8);
+        int popupHeight = qMin(static_cast<int>(options.size()), qMin(8, visibleRows));
         int scrollOffset = 0;
 
         // Ensure popup doesn't go off screen
-        if (popupRow + popupHeight > 16) {
-            popupRow = 16 - popupHeight;
+        if (popupRow + popupHeight > startRow + visibleRows) {
+            popupRow = startRow + visibleRows - popupHeight;
         }
 
-        if (options.size() > 8) {
-            scrollOffset = qMax(0, tui_partitionEditIndex - 4);
-            scrollOffset = qMin(scrollOffset, static_cast<int>(options.size()) - 8);
+        if (options.size() > popupHeight) {
+            scrollOffset = qBound(0, tui_partitionEditIndex - popupHeight / 2, int(options.size()) - popupHeight);
         }
 
         tui_partitionPopupVisible = true;
@@ -312,102 +308,78 @@ void TuiPartitions::render()
         tui_partitionLabelEdit->hide();
     }
 
-    // Instructions and action keys
     if (tui_partitionUnlocking) {
-        move(17, 0); clrtoeol();
-        move(18, 0); clrtoeol();
-        move(19, 0); clrtoeol();
+        const int passwordRow = startRow + visibleRows + 1;
 
-        mvprintw(17, 2, "Password:");
+        mvprintw(passwordRow, 2, "Password:");
         if (tui_unlockPassEdit) {
-            tui_unlockPassEdit->setPosition(17, 12);
+            tui_unlockPassEdit->setPosition(passwordRow, 12);
             tui_unlockPassEdit->show();
             tui_unlockPassEdit->setFocus(tui_unlockFocusPass);
             tui_unlockPassEdit->render();
         }
         if (!tui_unlockFocusPass) attron(A_REVERSE);
-        mvprintw(17, 38, "[%c] Add to crypttab", tui_unlockAddCrypttab ? 'X' : ' ');
+        mvprintw(passwordRow, 38, "[%c] Add to crypttab", tui_unlockAddCrypttab ? 'X' : ' ');
         if (!tui_unlockFocusPass) attroff(A_REVERSE);
-
-        mvprintw(18, 2, "ENTER: unlock | TAB: switch focus | ESC: cancel");
-
-        if (!tui_unlockError.isEmpty()) {
-            mvprintw(19, 2, "%s", tui_unlockError.left(74).toUtf8().constData());
-        }
-    } else {
-        if (tui_unlockPassEdit) {
-            tui_unlockPassEdit->setFocus(false);
-            tui_unlockPassEdit->hide();
-        }
-        move(19, 0); clrtoeol();
-
-        if (tui_partitionEditing) {
-            if (tui_partitionEditIsSize) {
-                mvprintw(17, 2, "Type number | G/M: switch units | X: MAX | ENTER: apply | ESC: cancel");
-            } else {
-                mvprintw(17, 2, "UP/DOWN: select option | ENTER: apply | ESC: cancel");
-            }
-            move(18, 2); clrtoeol();
-            move(19, 2); clrtoeol();
-        } else {
-            mvprintw(17, 2, "UP/DOWN: select | LEFT/RIGHT: column | ENTER: edit | SPACE: toggle encrypt");
-
-            PartMan::Device *selectedDevice = nullptr;
-            if (tui_partitionRow < static_cast<int>(devices.size())) {
-                selectedDevice = devices[tui_partitionRow];
-            }
-            const bool canClear = selectedDevice && selectedDevice->type == PartMan::Device::DRIVE && !selectedDevice->isLocked();
-            const bool canAdd = partman->canAdd(selectedDevice);
-            const bool canDelete = selectedDevice && selectedDevice->type != PartMan::Device::DRIVE
-                && !selectedDevice->flags.oldLayout;
-            const bool canNewSubvol = selectedDevice && selectedDevice->isVolume()
-                && selectedDevice->finalFormat() == "btrfs"_L1;
-            const bool canScanSubvols = canNewSubvol && !selectedDevice->willFormat();
-            const bool canUnlock = selectedDevice
-                && selectedDevice->type == PartMan::Device::PARTITION
-                && selectedDevice->flags.oldLayout
-                && selectedDevice->curFormat == "crypto_LUKS"_L1
-                && !selectedDevice->mapCount;
-            const bool canLock = selectedDevice
-                && selectedDevice->type == PartMan::Device::VIRTUAL
-                && selectedDevice->flags.volCrypto;
-            const bool canCrypttab = selectedDevice
-                && (selectedDevice->encrypt
-                    || (selectedDevice->flags.oldLayout && selectedDevice->curFormat == "crypto_LUKS"_L1));
-
-            int col = 2;
-            int row = 18;
-            move(18, 2); clrtoeol();
-            move(19, 2); clrtoeol();
-            auto printAction = [&](const char *text, bool enabled) {
-                if (!enabled) attron(A_DIM);
-                mvprintw(row, col, "%s", text);
-                if (!enabled) attroff(A_DIM);
-                col += static_cast<int>(std::strlen(text));
-            };
-
-            printAction("C: clear drive", canClear);
-            printAction(" | A: add partition", canAdd);
-            printAction(" | D: delete", canDelete);
-            printAction(" | N: new subvol", canNewSubvol);
-            printAction(" | S: scan subvols", canScanSubvols);
-            // Row 19 begins with the [Apply] button (rendered below); start text after it.
-            row = 19; col = 12;
-            printAction("R: reload", true);
-            printAction(" | P: partition manager", true);
-            printAction(" | TAB: focus apply", true);
-            if (canUnlock) printAction(" | U: unlock", true);
-            if (canLock) printAction(" | L: lock", true);
-            if (canCrypttab) printAction(" | T: crypttab", true);
-        }
+    } else if (tui_unlockPassEdit) {
+        tui_unlockPassEdit->setFocus(false);
+        tui_unlockPassEdit->hide();
     }
 
-    // Render the Apply button last so the action-key footer never overwrites it.
-    // Hide it while editing a cell or unlocking, when the footer is replaced.
+    // The Apply button is available when the table has focus or the user tabs to it.
     if (tui_buttonPartitionsApply && !tui_partitionEditing && !tui_partitionUnlocking) {
+        tui_buttonPartitionsApply->setPosition(startRow + visibleRows + 3, 2);
         tui_buttonPartitionsApply->setFocus(tui_focusPartitions == 1);
         tui_buttonPartitionsApply->render();
     }
+}
+
+QList<TuiForm::HintLine> TuiPartitions::footer() const
+{
+    if (tui_partitionUnlocking) {
+        QList<HintLine> lines{{{u"ENTER: unlock | TAB: switch focus | ESC: cancel"_s}}};
+        if (!tui_unlockError.isEmpty()) lines.append(HintLine{{tui_unlockError}});
+        return lines;
+    }
+    if (tui_partitionEditing) {
+        if (tui_partitionEditIsSize)
+            return {{{u"Type number | G/M: switch units | X: MAX | ENTER: apply | ESC: cancel"_s}}};
+        return {{{u"UP/DOWN: select option | ENTER: apply | ESC: cancel"_s}}};
+    }
+    const auto devices = partman->editableDevices();
+    PartMan::Device *selectedDevice = nullptr;
+    if (tui_partitionRow < static_cast<int>(devices.size())) {
+        selectedDevice = devices[tui_partitionRow];
+    }
+    const bool canClear = selectedDevice && selectedDevice->type == PartMan::Device::DRIVE && !selectedDevice->isLocked();
+    const bool canAdd = partman->canAdd(selectedDevice);
+    const bool canDelete = selectedDevice && selectedDevice->type != PartMan::Device::DRIVE
+        && !selectedDevice->flags.oldLayout;
+    const bool canNewSubvol = selectedDevice && selectedDevice->isVolume()
+        && selectedDevice->finalFormat() == "btrfs"_L1;
+    const bool canScanSubvols = canNewSubvol && !selectedDevice->willFormat();
+    const bool canUnlock = selectedDevice
+        && selectedDevice->type == PartMan::Device::PARTITION
+        && selectedDevice->flags.oldLayout
+        && selectedDevice->curFormat == "crypto_LUKS"_L1
+        && !selectedDevice->mapCount;
+    const bool canLock = selectedDevice
+        && selectedDevice->type == PartMan::Device::VIRTUAL
+        && selectedDevice->flags.volCrypto;
+    const bool canCrypttab = selectedDevice
+        && (selectedDevice->encrypt
+            || (selectedDevice->flags.oldLayout && selectedDevice->curFormat == "crypto_LUKS"_L1));
+
+    HintLine commands{{u"R: reload | P: partition manager | TAB: focus apply"_s}};
+    if (canUnlock) commands.append({u" | U: unlock"_s});
+    if (canLock) commands.append({u" | L: lock"_s});
+    if (canCrypttab) commands.append({u" | T: crypttab"_s});
+    return {
+        {{u"C: clear drive"_s, canClear}, {u" | A: add partition"_s, canAdd}, {u" | D: delete"_s, canDelete},
+            {u" | N: new subvol"_s, canNewSubvol}, {u" | S: scan subvols"_s, canScanSubvols}},
+        commands,
+        {{u"UP/DOWN: select | LEFT/RIGHT: column | ENTER: edit | SPACE: toggle encrypt"_s}}
+    };
 }
 
 bool TuiPartitions::handleControlKey(int key)
@@ -888,7 +860,6 @@ void TuiPartitions::handlePartitionKey(int key)
 void TuiPartitions::handleMouse(int mouseY, int mouseX, int mouseState)
 {
     const int startRow = 4;
-    const int maxVisibleRows = 12;
     const int colSize = 18;
     const int colUseFor = 30;
     const int colLabel = 44;
@@ -926,7 +897,7 @@ void TuiPartitions::handleMouse(int mouseY, int mouseX, int mouseState)
         }
     }
 
-    if (mouseY >= startRow && mouseY < startRow + maxVisibleRows) {
+    if (mouseY >= startRow && mouseY < startRow + visibleRows) {
         int idx = tui_partitionScroll + (mouseY - startRow);
         if (idx >= 0 && idx < static_cast<int>(devices.size())) {
             tui_partitionRow = idx;

@@ -38,6 +38,9 @@ add_library(installer-wizard OBJECT
 	mprocess.cpp mprocess.h
 	msettings.cpp msettings.h
 	mtreeview.cpp mtreeview.h
+    src/ui/wizardshell.cpp src/ui/wizardshell.h
+    src/ui/qtshell.cpp src/ui/qtshell.h
+    src/ui/tuishell.cpp src/ui/tuishell.h
     src/ui/context.cpp src/ui/context.h
     src/ui/qmessagebox.cpp src/ui/qmessagebox.h
     src/ui/formpage.cpp src/ui/formpage.h

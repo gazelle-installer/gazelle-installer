@@ -15,23 +15,26 @@
  *   See the License for the specific language governing permissions and
  *   limitations under the License.
  ****************************************************************************/
-#include "ui_meinstall.h"
+#pragma once
+
+#include <QDialog>
+#include <QCoreApplication>
+#include <memory>
 #include "mprocess.h"
 #include "core.h"
 #include "partman.h"
 #include <QMap>
-#include <QVector>
 #include <functional>
 #include "ui/formpage.h"
-#include "wizardhost.h"
 #include "wizardsteps.h"
 
-namespace ui { class QtForm; class TuiForm; }
+class WizardShell;
 
-class MInstall : public QDialog, public WizardHost {
+namespace ui { class TuiForm; }
+
+class MInstall : public QDialog {
     Q_OBJECT
 protected:
-    void changeEvent(QEvent *event) noexcept;
     void closeEvent(QCloseEvent * event) noexcept;
     void reject() noexcept;
 
@@ -39,8 +42,8 @@ public:
     MInstall(class MIni &acfg, const class QCommandLineParser &args, const QString &cfgfile, QWidget *parent = nullptr) noexcept;
     ~MInstall();
 
-    static constexpr int TUI_KEY_ALT_LEFT = 600;
-    static constexpr int TUI_KEY_ALT_RIGHT = 601;
+    WizardShell &frontend() const { return *shell; }
+    bool isOobe() const { return modeOOBE; }
 
     QString PROJECTFORUM;
     QString PROJECTNAME;
@@ -51,31 +54,18 @@ public:
     const ui::FormPage *pageDefinition(int step) const;
     int showPage(int curr, int next) noexcept;
     void gotoPage(int next) noexcept;
-    void pageDisplayed(int next) noexcept;
-
-    // TUI-specific methods
-    void advanceTui() noexcept;
-    void renderCurrentPage() noexcept;
-    void handleInput(int key) noexcept;  // Handle keyboard input for current page
-    void handleMouse(int mouseY, int mouseX, int mouseState) noexcept;
-    bool processDeferredActions() noexcept;
-    bool shouldExit() const noexcept { return tui_exitRequested; }
     int getCurrentPage() const noexcept { return currentPageIndex; }
-    bool tuiWantsEsc() const noexcept;
-    bool canGoBack() const noexcept;  // Check if backward navigation is allowed
-    bool canGoNext() const noexcept;  // Check if forward navigation is allowed
+    bool canGoBack() const noexcept;
+    bool canGoNext() const noexcept;
+    bool pageAllowsNext(int step, const ui::FormPage &page) const;
 
 private:
-    QWidget *dialogParent() const override;
-    QWidget *pageWidget(int step) const override;
-    bool exchangeBusy(bool busy) override;
-
-    Ui::MeInstall gui;
+    std::unique_ptr<WizardShell> shell;
     MProcess proc;
     Core core;
     class MIni &appConf;
     const class QCommandLineParser &appArgs;
-    int currentPageIndex = 0;  // Track current page for TUI rendering
+    int currentPageIndex = 0;
     enum Phase {
         PH_STARTUP = -1, // Must be less than Ready. -1 for log cosmetics.
         PH_READY, // Must be less than all install phases. 0 for log cosmetics.
@@ -104,7 +94,6 @@ private:
     QString listMaskedMounts;
     bool autoMountEnabled = true;
 
-    QWidget *nextFocus = nullptr;
     class CheckMD5 *checkmd5 = nullptr;
     class PartMan *partman = nullptr;
     class AutoPart *autopart = nullptr;
@@ -122,8 +111,6 @@ private:
         std::function<void()> onShown{};
         std::function<QWidget *(QWidget *)> createQt{};
         std::function<ui::TuiForm *()> createTui{};
-        ui::QtForm *gui = nullptr;
-        ui::TuiForm *tui = nullptr;
     };
     QMap<int, RegisteredForm> forms;
     ui::FormField splashText = ui::FormField::text({}, {});
@@ -135,19 +122,10 @@ private:
     ui::FormPage splashPage{}, termsPage{}, tipsPage{}, endPage{};
     void setupInstallerPages();
     void installForm(int step, RegisteredForm &form);
-    bool pageAllowsNext(int step, const ui::FormPage &page) const;
     bool preserveHome();
     void registerPages();
-    ui::TuiForm *terminalForm(int step) const;
-
-    bool tui_exitRequested = false;
     bool configurationLoaded = false;
-    int tui_spinnerTick = 0;
-    int tui_deferredPage = -1;
 
-    QPixmap helpBackdrop;
-    // Splash screen
-    class Throbber *throbber = nullptr;
     // for the tips display
     int ixTip = -1, ixTipStart = -1;
     int iLastProgress = -1;
@@ -156,7 +134,6 @@ private:
     bool haveOldHome = false;
 
     void startup();
-    void renderProgressBar() noexcept;
     void progressUpdate(int value) noexcept;
     void setupkeyboardbutton() noexcept;
     void runKeyboardSetup() noexcept;
@@ -170,8 +147,4 @@ private:
     void loadConfig(int stage) noexcept;
     void saveConfig() noexcept;
     void runShutdown(const QString &action) noexcept;
-    bool confirmRebootCountdown() noexcept;
-    bool eventFilter(QObject *watched, QEvent *event) noexcept;
-
-    // TUI functions
 };

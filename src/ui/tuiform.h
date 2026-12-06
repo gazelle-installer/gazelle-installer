@@ -16,7 +16,14 @@ class TuiForm : public QObject
 {
 public:
     TuiForm(const FormPage &page, QObject *parent);
-    virtual void render();
+    struct Hint {
+        QString text;
+        bool enabled = true;
+    };
+    using HintLine = QList<Hint>;
+    const QString &pageTitle() const { return title; }
+    virtual QList<HintLine> footer() const;
+    virtual void render(int lastRow);
     void handleKey(int key);
     virtual void handleMouse(int y, int x, int state = 0);
     virtual bool editingText() const;

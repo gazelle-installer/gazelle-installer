@@ -30,7 +30,8 @@ class TuiPartitions : public TuiForm
     Q_OBJECT
 public:
     TuiPartitions(PartMan &model, Crypto &encryption, QObject *parent);
-    void render() override;
+    void render(int lastRow) override;
+    QList<HintLine> footer() const override;
     bool handleControlKey(int key) override;
     void handleMouse(int y, int x, int state) override;
     bool editingText() const override { return tui_partitionEditing || tui_partitionUnlocking; }
@@ -52,6 +53,7 @@ private:
         SIZE_UNIT_MB = 0,
         SIZE_UNIT_GB = 1
     };
+    int visibleRows = 12;
     int tui_partitionRow = 0;        // Currently selected row in partition list
     int tui_partitionCol = 0;        // Currently selected column (for editing)
     int tui_partitionScroll = 0;     // Scroll offset for the partition list

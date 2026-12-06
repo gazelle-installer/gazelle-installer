@@ -17,10 +17,7 @@
 
 #include <cstdlib>
 #include <cstdio>
-#include <clocale>
 #include <unistd.h>
-#include <thread>
-#include <chrono>
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -42,8 +39,7 @@
 #include "src/ui/context.h"
 #include "src/ui/qmessagebox.h"
 
-// ncurses for TUI mode
-#include <ncurses.h>
+#include "ui/tuishell.h"
 
 // VERSION should come from compiler flags.
 #ifndef VERSION
@@ -239,177 +235,9 @@ int main(int argc, char *argv[])
     // main routine
     qInfo() << "Installer version:" << VERSION;
 
-    // The main thread owns the terminal, including the shared startup page.
-    if (ui::Context::isTUI()) {
-        // Set locale for proper UTF-8 support in ncurses
-        std::setlocale(LC_ALL, "");
-        initscr();
-        start_color();
-        cbreak();
-        noecho();
-        keypad(stdscr, TRUE);
-        set_escdelay(25);
-        // Register Alt+Arrow key sequences as custom key codes
-        define_key("\033[1;3D", MInstall::TUI_KEY_ALT_LEFT);
-        define_key("\033[1;3C", MInstall::TUI_KEY_ALT_RIGHT);
-        curs_set(0);
-
-        MInstall minstall(appConf, parser, cfgfile);
-
-        // TUI event loop
-        mousemask(ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION, nullptr);
-        init_pair(1, COLOR_WHITE, COLOR_BLUE);
-        init_pair(2, COLOR_BLACK, COLOR_WHITE);
-        init_pair(3, COLOR_YELLOW, COLOR_BLUE);
-
-        bool running = true;
-        int exitCode = EXIT_SUCCESS;
-
-        while (running) {
-            clear();
-            // Show header with navigation status
-            if (minstall.canGoBack()) {
-                mvprintw(0, 0, "%s (TUI Mode) - Press Ctrl-C to quit (Ctrl-P = Back, Ctrl-N = Next)", a.applicationDisplayName().toUtf8().constData());
-            } else {
-                attron(COLOR_PAIR(2));
-                mvprintw(0, 0, "%s (TUI Mode) - Press Ctrl-C to quit", a.applicationDisplayName().toUtf8().constData());
-                attroff(COLOR_PAIR(2));
-                attron(A_DIM);
-                printw(" (Back unavailable)");
-                attroff(A_DIM);
-            }
-            mvprintw(1, 0, "========================================================");
-            minstall.renderCurrentPage();
-            int maxY, maxX;
-            getmaxyx(stdscr, maxY, maxX);
-            (void)maxX;
-
-            // Show different footer based on page
-            if (minstall.getCurrentPage() == Wizard::TIPS) {
-                mvprintw(maxY - 1, 0, "Installation in progress - please wait");
-            } else if (minstall.getCurrentPage() == Wizard::END) {
-                // no footer — ENTER: exit hint is shown inline by renderPageEnd
-            } else {
-                // Render Previous button (Ctrl-P)
-                move(maxY - 1, 0);
-                if (minstall.canGoBack()) {
-                    printw("[ Previous (Ctrl-P) ]");
-                } else {
-                    attron(A_DIM);
-                    printw("[ Previous (Ctrl-P) ]");
-                    attroff(A_DIM);
-                }
-
-                printw(" ");
-
-                // Render Next button (Ctrl-N)
-                if (minstall.canGoNext()) {
-                    printw("[ Next (Ctrl-N) ]");
-                } else {
-                    attron(A_DIM);
-                    printw("[ Next (Ctrl-N) ]");
-                    attroff(A_DIM);
-                }
-
-                printw(" | SPACE: Toggle | Ctrl-C: Quit");
-            }
-            refresh();
-
-            if (minstall.processDeferredActions()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(150));
-                continue;
-            }
-
-            timeout(-1);
-            int ch = getch();
-
-            if (ch == 27) {
-                // Standalone Esc - let the page handle it (close popups, exit fields, etc.)
-                minstall.handleInput(27);
-            } else if (ch == MInstall::TUI_KEY_ALT_LEFT) {
-                if (minstall.canGoBack()) {
-                    minstall.handleInput(MInstall::TUI_KEY_ALT_LEFT);
-                }
-            } else if (ch == MInstall::TUI_KEY_ALT_RIGHT) {
-                if (minstall.canGoNext()) {
-                    minstall.advanceTui();
-                }
-            } else if (ch == KEY_MOUSE) {
-                MEVENT event;
-                if (getmouse(&event) == OK) {
-                    // Check if click was on Previous or Next buttons in footer
-                    int maxY, maxX;
-                    getmaxyx(stdscr, maxY, maxX);
-                    (void)maxX;
-
-                    if (event.y == maxY - 1 && (event.bstate & (BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) {
-                        // Previous button is at columns 0-20: "[ Previous (Ctrl-P) ]"
-                        if (event.x >= 0 && event.x <= 20) {
-                            if (minstall.canGoBack()) {
-                                minstall.handleInput(MInstall::TUI_KEY_ALT_LEFT);
-                            }
-                        }
-                        // Next button is at columns 22-38: "[ Next (Ctrl-N) ]"
-                        else if (event.x >= 22 && event.x <= 38) {
-                            if (minstall.canGoNext()) {
-                                minstall.advanceTui();
-                            }
-                        }
-                        // If not on buttons, pass to page-specific mouse handler
-                        else {
-                            minstall.handleMouse(event.y, event.x, event.bstate);
-                        }
-                    } else {
-                        // Not in footer, pass to page-specific mouse handler
-                        minstall.handleMouse(event.y, event.x, event.bstate);
-                    }
-                }
-            } else if (ch == 16) {
-                // Ctrl-P = Previous
-                if (minstall.canGoBack()) {
-                    minstall.handleInput(MInstall::TUI_KEY_ALT_LEFT);
-                }
-            } else if (ch == 14) {
-                // Ctrl-N = Next
-                if (minstall.canGoNext()) {
-                    minstall.advanceTui();
-                }
-            } else {
-                minstall.handleInput(ch);
-            }
-
-            if (minstall.shouldExit()) {
-                running = false;
-            }
-        }
-
-        endwin();
-        return exitCode;
-    }
-
+    if (ui::Context::isTUI()) TuiShell::initializeTerminal();
     MInstall minstall(appConf, parser, cfgfile);
-
-    if (ui::Context::isGUI()) {
-        // GUI mode - standard Qt event loop
-        const QRect &geo = a.primaryScreen()->availableGeometry();
-        int width = 800;
-        int height = 600;
-        if (geo.width() > 1200) {
-            width = geo.width()/1.5;
-            if (width > 1280) width = 1280; //  1920 / 1.5
-        }
-        if (geo.height() > 900){
-            height = geo.height()/1.5;
-            if (height > 720) height = 720; // 1080 / 1.5
-        }
-        minstall.setGeometry(0,0,width,height);
-        minstall.move((geo.width() - minstall.width()) / 2, (geo.height() - minstall.height()) / 2);
-        minstall.show();
-        return a.exec();
-    }
-
-    // Should not reach here - TUI returns early, GUI returns from a.exec()
-    return EXIT_FAILURE;
+    return minstall.frontend().run();
 }
 
 // Qt log message handler
