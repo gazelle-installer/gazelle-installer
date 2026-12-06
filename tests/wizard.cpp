@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cstdio>
+#include <csignal>
 #include <unistd.h>
 
 #include "autopart.h"
@@ -460,6 +461,8 @@ static void checkTerminalConfirmations(WizardShell &shell)
         for (int key : {'\n', '\x1b'}) {
             if (ungetch(key) == ERR || (shell.*confirm)()) qFatal("Terminal confirmation did not default to No");
         }
+        if (ungetch(27) == ERR || ungetch(3) == ERR || ungetch('\t') == ERR || (shell.*confirm)())
+            qFatal("Ctrl-C accepted a modal confirmation with Yes highlighted");
         // ungetch is a stack. Tab selects Yes, then Enter confirms it.
         if (ungetch('\n') == ERR || ungetch('\t') == ERR || !(shell.*confirm)())
             qFatal("Terminal confirmation did not accept Yes");
@@ -552,13 +555,19 @@ static void checkTerminalProgress(MInstall &window, TuiShell &shell, int fd)
     auto *restart = findField(window, Step::TIPS, "Restart");
     const bool initial = restart->value().toBool();
     auto *stack = window.findChild<QStackedWidget *>("widgetStack");
-    QObject::connect(stack, &QStackedWidget::currentChanged, &lifetime, [&](int page) {
-        if (page == Step::END) {
-            shell.exitWizard(0);
-            return;
+    int confirmations = 0;
+    QObject::connect(ui::Context::instance(), &ui::Context::terminalModalChanged, &lifetime, [&](bool active) {
+        if (active) {
+            ++confirmations;
+            sendTerminalKey(fd, '\n'); // Accept the default No.
         }
-        if (page != Step::TIPS) qFatal("Unexpected page during install");
-        // Hold the pretend install on Tips long enough for real timer and input delivery.
+    });
+    QObject::connect(stack, &QStackedWidget::currentChanged, &lifetime, [&](int page) {
+        if (page == Step::END) shell.exitWizard(0);
+        else if (page != Step::TIPS) qFatal("Unexpected page during install");
+    });
+    // The pretend phase has set PH_INSTALLING before it publishes progress.
+    QObject::connect(&shell, &WizardShell::progressChanged, &lifetime, [&] {
         QEventLoop nested;
         QSet<char> frames;
         QTimer sample;
@@ -568,6 +577,7 @@ static void checkTerminalProgress(MInstall &window, TuiShell &shell, int fd)
         });
         sample.start(20);
         QTimer::singleShot(30, &nested, [&] { sendTerminalKey(fd, ' '); });
+        QTimer::singleShot(60, &nested, [&] { sendTerminalKey(fd, 3); });
         QTimer::singleShot(350, &nested, &QEventLoop::quit);
         nested.exec();
         if (frames.size() < 2 || restart->value().toBool() == initial)
@@ -575,7 +585,48 @@ static void checkTerminalProgress(MInstall &window, TuiShell &shell, int fd)
     });
     QTimer::singleShot(3000, &lifetime, [] { qFatal("Terminal install timed out"); });
     sendTerminalKey(fd, 14);
-    if (shell.run() != 0 || window.getCurrentPage() != Step::END) qFatal("Terminal install did not finish");
+    if (shell.run() != 0 || confirmations != 1 || window.getCurrentPage() != Step::END) qFatal("Terminal install did not finish");
+}
+
+static void checkTerminalClose(MIni &defaults, const QCommandLineParser &parser, const QString &config,
+                               const QString &mode, int fd)
+{
+    MInstall window(defaults, parser, config);
+    qApp->processEvents(); // Finish startup before testing the ordinary close path.
+    auto &shell = window.frontend();
+    QObject lifetime;
+    int confirmations = 0;
+    QObject::connect(ui::Context::instance(), &ui::Context::terminalModalChanged, &lifetime, [&](bool active) {
+        if (!active) return;
+        ++confirmations;
+        if (mode == "oobe") {
+            sendTerminalKey(fd, '\n');
+            // A non-interactive SIGTERM must exit OOBE without asking to shut down.
+            QTimer::singleShot(0, &lifetime, [] { raise(SIGTERM); });
+        } else if (mode == "oem") {
+            // Interrupt the abort confirmation itself, while ncurses owns stdin.
+            raise(SIGTERM);
+        } else qFatal("Unexpected confirmation before install");
+    });
+    if (mode == "oem") {
+        QObject::connect(&shell, &WizardShell::progressChanged, &lifetime, [&] {
+            auto *process = window.findChild<MProcess *>();
+            QObject::connect(process, &QProcess::started, &lifetime, [&] { sendTerminalKey(fd, 3); },
+                             Qt::SingleShotConnection);
+            if (process->exec(QStringLiteral("/bin/sleep"), {QStringLiteral("10")}) || !process->halted())
+                qFatal("Installing child survived the close request");
+        });
+        sendTerminalKey(fd, 14); // Swap -> Tips -> pretend install.
+    } else sendTerminalKey(fd, 3);
+    QTimer::singleShot(3000, &lifetime, [] { qFatal("Close request did not exit"); });
+    const int result = shell.run();
+    if (result != (mode == "oem" ? EXIT_FAILURE : EXIT_SUCCESS)
+        || confirmations != (mode == "regular" ? 0 : 1))
+        qFatal("Unexpected terminal close result or confirmation count in %s", qPrintable(mode));
+    if (mode == "oobe" && window.getCurrentPage() != Step::TERMS)
+        qFatal("Default OOBE confirmation requested shutdown");
+    if (mode == "oem" && window.getCurrentPage() != Step::SPLASH)
+        qFatal("Interrupted installation bypassed the abort path");
 }
 
 int main(int argc, char **argv)
@@ -729,6 +780,8 @@ int main(int argc, char **argv)
         WizardRouteTest::run(window, mode, tui);
     }
     if (screen) {
+        MIni defaults({}, MIni::ReadOnly);
+        checkTerminalClose(defaults, parser, temp.filePath("settings.conf"), mode, keys[1]);
         endwin();
         delscreen(screen);
         std::fclose(terminal);

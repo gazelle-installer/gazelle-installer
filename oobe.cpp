@@ -699,7 +699,7 @@ void Oobe::setLocale() const
         proc.exec(u"dbus-uuidgen"_s, {u"--ensure"_s});
     }
 }
-void Oobe::setUserClockFormat(const QString &skelpath) const noexcept
+void Oobe::setUserClockFormat(const QString &skelpath) const
 {
     MProcess::Section sect(proc, nullptr);
     auto sedIfExists = [this](const QString &cmd, const QString &path) {
@@ -949,7 +949,7 @@ void Oobe::resetBlueman() const
 
 /* Helpers*/
 
-bool Oobe::replaceStringInFile(const QString &oldtext, const QString &newtext, const QString &filepath) const noexcept
+bool Oobe::replaceStringInFile(const QString &oldtext, const QString &newtext, const QString &filepath) const
 {
     MProcess::Section sect(proc, nullptr);
     // Skip silently if target file does not exist (common across differing DEs/DMs).

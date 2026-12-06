@@ -36,9 +36,9 @@ public:
     const ui::FormPage &encryptionPage() const { return page; }
     inline bool supported() const noexcept { return cryptsupport; }
     void formatAll(const class PartMan &partman);
-    bool open(class PartMan::Device *part, const class QByteArray &password, bool readonly = false) noexcept;
-    bool close(class PartMan::Device *volume) const noexcept;
-    bool makeCrypttab(const class PartMan &partman) noexcept;
+    bool open(class PartMan::Device *part, const class QByteArray &password, bool readonly = false);
+    bool close(class PartMan::Device *volume) const;
+    bool makeCrypttab(const class PartMan &partman);
 };
 
 #endif // CRYPTO_H

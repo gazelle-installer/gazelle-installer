@@ -39,10 +39,12 @@ private:
     void dispatchKey(int key);
     void runAction(const std::function<void()> &action);
     void setModal(bool active);
+    void requestClose(bool interactive);
     QMap<int, ui::TuiForm *> forms;
+    int exitCode = 0;
     int spinnerTick = 0;
     QSocketNotifier *input = nullptr; // Owned by run() for the lifetime of the event loop.
     QTimer readTimer, paintTimer, advanceTimer, spinner;
     bool inAction = false, modal = false, pendingAdvance = false;
-    bool exitRequested = false;
+    bool exitRequested = false, handlingClose = false, terminating = false;
 };

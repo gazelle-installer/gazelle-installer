@@ -90,9 +90,9 @@ private:
     void setComputerName() const;
     void setLocale() const;
     void handleLiveUsbStorage() const;
-    void setUserClockFormat(const QString &skelpath) const noexcept;
+    void setUserClockFormat(const QString &skelpath) const;
     void setUserInfo() const;
-    bool replaceStringInFile(const QString &oldtext, const QString &newtext, const QString &filepath) const noexcept;
+    bool replaceStringInFile(const QString &oldtext, const QString &newtext, const QString &filepath) const;
     bool containsAnySubstring(const QString& mainString, const QStringList& substrings) const noexcept;
 };
 

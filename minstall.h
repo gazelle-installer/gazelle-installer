@@ -55,6 +55,7 @@ public:
     const ui::FormPage *pageDefinition(int step) const;
     void gotoPage(int next) noexcept;
     int getCurrentPage() const noexcept { return currentPageIndex; }
+    bool requestClose(bool interactive) noexcept;
     bool canGoBack() const noexcept;
     bool canGoNext() const noexcept;
     bool pageAllowsNext(int step, const ui::FormPage &page) const;
@@ -134,6 +135,7 @@ private:
     bool preserveHome();
     void registerPages();
     bool configurationLoaded = false;
+    bool closeAccepted = false;
 
     // for the tips display
     int ixTip = -1, ixTipStart = -1;
@@ -152,7 +154,7 @@ private:
     // private functions
     void setupAutoMount(bool enabled);
     void processNextPhase() noexcept;
-    void pretendNextPhase() noexcept;
+    void pretendNextPhase();
     void loadConfig(int stage) noexcept;
     void saveConfig() noexcept;
     void runShutdown(const QString &action) noexcept;

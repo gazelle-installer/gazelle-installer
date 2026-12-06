@@ -1433,7 +1433,7 @@ void PartMan::prepStorage()
         if (fit != alldevs.cend()) fit->second->uuid = jsonDev[u"uuid"_s].toString();
     }
 }
-bool PartMan::installTabs() noexcept
+bool PartMan::installTabs()
 {
     proc.log(u"Install tabs"_s);
     if (!makeFstab()) return false;
@@ -1731,7 +1731,7 @@ static QStringList mountOptionsWithFatDefaults(const QString &format, const QStr
 }
 
 // create /etc/fstab file
-bool PartMan::makeFstab() noexcept
+bool PartMan::makeFstab()
 {
     QFile file(u"/mnt/antiX/etc/fstab"_s);
     if (!file.open(QIODevice::WriteOnly)) return false;

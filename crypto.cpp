@@ -69,7 +69,7 @@ void Crypto::formatAll(const PartMan &partman)
         }
     }
 }
-bool Crypto::open(PartMan::Device *part, const QByteArray &password, bool readonly) noexcept
+bool Crypto::open(PartMan::Device *part, const QByteArray &password, bool readonly)
 {
     MProcess::Section sect(proc, nullptr);
 
@@ -90,7 +90,7 @@ bool Crypto::open(PartMan::Device *part, const QByteArray &password, bool readon
     part->mapCount++;
     return true;
 }
-bool Crypto::close(PartMan::Device *volume) const noexcept
+bool Crypto::close(PartMan::Device *volume) const
 {
     bool ok = false;
     PartMan::Device *origin = volume->origin;
@@ -118,7 +118,7 @@ bool Crypto::close(PartMan::Device *volume) const noexcept
 }
 
 // write out crypttab if encrypting for auto-opening
-bool Crypto::makeCrypttab(const PartMan &partman) noexcept
+bool Crypto::makeCrypttab(const PartMan &partman)
 {
     QList<const PartMan::Device *> cryptDevices;
     for (PartMan::Iterator it(partman); PartMan::Device *device = *it; it.next()) {

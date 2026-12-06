@@ -115,7 +115,7 @@ public:
     bool checkTargetDrivesOK() const;
     int countPrepSteps() noexcept;
     void prepStorage();
-    bool installTabs() noexcept;
+    bool installTabs();
     void clearWorkArea();
     Device *findByPath(const QString &devpath) const noexcept;
     Device *findByMount(const QString &mount) const noexcept;
@@ -147,7 +147,7 @@ private:
     void preparePartitions();
     void formatPartitions();
     void prepareSubvolumes(Device *part);
-    bool makeFstab() noexcept;
+    bool makeFstab();
     void mountPartitions();
     void treeItemChange() noexcept;
     void treeSelChange() noexcept;

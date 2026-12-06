@@ -9,6 +9,7 @@ add_library(qtui STATIC
     include/qtui/tpushbutton.h
     include/qtui/tlineedit.h
     include/qtui/tcombobox.h
+    src/terminalinput.cpp
     src/displaytext.cpp
     src/widget.cpp
     src/tmessagebox.cpp

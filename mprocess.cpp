@@ -164,13 +164,15 @@ void MProcess::halt(bool exception) noexcept
     halting = exception ? THROW_HALT : HALTED;
     if(state() != QProcess::NotRunning) {
         QEventLoop eloop;
-        connect(this, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &eloop, &QEventLoop::quit);
+        connect(this, &QProcess::stateChanged, &eloop, [&eloop](QProcess::ProcessState state) {
+            if (state == QProcess::NotRunning) eloop.quit();
+        });
         closeReadChannel(QProcess::StandardOutput);
         closeReadChannel(QProcess::StandardError);
         closeWriteChannel();
         this->terminate();
-        QTimer::singleShot(5000, this, &QProcess::kill);
-        eloop.exec();
+        QTimer::singleShot(5000, &eloop, [this] { kill(); });
+        if (state() != QProcess::NotRunning) eloop.exec();
     }
 }
 void MProcess::unhalt() noexcept

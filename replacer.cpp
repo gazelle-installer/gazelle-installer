@@ -38,7 +38,7 @@
 #include "replacer.h"
 
 // Include ncurses LAST to avoid macro conflicts with Qt, then undefine problematic macros
-#include <ncurses.h>
+#include "qtui/terminalinput.h"
 #undef border
 #undef timeout
 
@@ -288,7 +288,7 @@ bool Replacer::promptPass() noexcept
             if (qtui::terminalTooSmall()) {
                 qtui::drawSizeHint();
                 refresh();
-                key = getch();
+                key = qtui::readModalKey(stdscr);
                 continue;
             }
             WINDOW *win = newwin(height, width, (LINES - height) / 2, (COLS - width) / 2);
@@ -307,7 +307,7 @@ bool Replacer::promptPass() noexcept
                 mvwhline(win, 3, 3, ' ', width - 6);
                 mvwhline(win, 3, 3, '*', stars);
                 wmove(win, 3, 3 + stars);
-                key = wgetch(win);
+                key = qtui::readModalKey(win);
                 if (key == KEY_BACKSPACE || key == 127 || key == 8) password.chop(1);
                 else if (password.size() < 254 && key >= 32 && key < 127) password.append(char(key));
             } while (key != KEY_RESIZE && key != '\n' && key != KEY_ENTER && key != 27);

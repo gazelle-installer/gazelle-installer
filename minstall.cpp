@@ -97,10 +97,11 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     switchPage(Step::SPLASH, Navigation::Direct);
 
     autoMountEnabled = true; // disable auto mount by force
-    if (!pretend) setupAutoMount(false);
 
     shell->start([this] {
         try {
+            if (!pretend) setupAutoMount(false);
+            if (closeAccepted) return;
             startup();
             phase = PH_READY;
         } catch (const char *msg) {
@@ -548,6 +549,7 @@ void MInstall::setupAutoMount(bool enabled)
 // process the next phase of installation if possible
 void MInstall::processNextPhase() noexcept
 {
+    if (closeAccepted) return;
     try {
         shell->beginPhase();
         if (proc.halted()) throw ""; // Abortion
@@ -570,6 +572,7 @@ void MInstall::processNextPhase() noexcept
             proc.advance(11, partman->countPrepSteps());
             partman->prepStorage();
             base->install();
+            proc.checkHalt();
             if (currentPageIndex != Step::TIPS) {
                 const QString status = tr("Paused for required operator input");
                 shell->pauseProgress(status);
@@ -597,9 +600,11 @@ void MInstall::processNextPhase() noexcept
             proc.advance(1, 1);
             proc.status(tr("Cleaning up"));
             cleanup();
+            proc.checkHalt();
 
             phase = PH_FINISHED;
             proc.status(tr("Finished"));
+            if (closeAccepted) return;
             if (appArgs.isSet(u"reboot"_s)) {
                 runShutdown(u"reboot"_s);
             }
@@ -622,6 +627,7 @@ void MInstall::processNextPhase() noexcept
             splashText.setValue(tr("Configuring system. Please wait."));
             switchPage(Step::SPLASH, Navigation::Direct);
             oobe->process();
+            proc.checkHalt();
             phase = PH_FINISHED;
             splashText.setValue(tr("Configuration complete. Restarting system."));
             const QString rebootCmd = QFileInfo(u"/usr/bin/reboot"_s).isExecutable()
@@ -634,27 +640,28 @@ void MInstall::processNextPhase() noexcept
         }
         proc.log("FAILED Phase "_L1 + QString::number(phase) + " - "_L1 + msg, MProcess::LOG_FAIL);
 
-        const bool closing = (abortion == AB_CLOSING);
         splashText.setValue(tr(msg));
-        abortUI(false, closing);
+        abortUI(false, abortion == AB_CLOSING);
         proc.unhalt();
         if (!modeOOBE) {
             saveConfig();
             cleanup();
         }
 
+        const bool closing = abortion == AB_CLOSING;
         abortion = AB_ABORTED;
         abortEndUI(closing);
     }
 }
 
-void MInstall::pretendNextPhase() noexcept
+void MInstall::pretendNextPhase()
 {
     if (phase == PH_READY) {
         if (modeOOBE) phase = PH_FINISHED;
         else {
             phase = PH_INSTALLING;
             proc.status(tr("Pretending to install %1").arg(PROJECTNAME));
+            proc.checkHalt();
             phase = PH_WAITING_FOR_INFO;
         }
     }
@@ -761,6 +768,7 @@ void MInstall::gotoPage(int next) noexcept
 
 void MInstall::switchPage(int next, Navigation navigation) noexcept
 {
+    if (closeAccepted) return;
     const int curr = currentPageIndex;
     if ((replacer && replacer->scanning()) || (navigation == Navigation::Linear && next == curr - 1 && !canGoBack())) return;
     shell->beginSwitch();
@@ -817,27 +825,39 @@ void MInstall::switchPage(int next, Navigation navigation) noexcept
 
 void MInstall::closeEvent(QCloseEvent *event) noexcept
 {
+    event->setAccepted(requestClose(true));
+}
+
+bool MInstall::requestClose(bool interactive) noexcept
+{
     if (phase > PH_READY && phase < PH_FINISHED && abortion != AB_ABORTED) {
-        // Currently installing, could be pending abortion (but not finished aborting).
-        event->ignore();
-        abortUI(true, true);
-    } else if (modeOOBE) {
-        // Shutdown for pending or fully aborted OOBE
-        event->ignore();
+        abortUI(interactive, true);
+        return false; // The phase will exit after abort cleanup.
+    }
+    if (closeAccepted) return true;
+    if (modeOOBE && interactive) {
+        if (!shell->graphical() && ui::QMessageBox::warning(shell->dialogParent(), tr("Warning"),
+                tr("Do you want to stop setup and shut down the computer?"),
+                ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) != ui::QMessageBox::Yes)
+            return false;
         splashText.setValue(QString());
         switchPage(Step::SPLASH, Navigation::Direct);
-        proc.unhalt();
+        closeAccepted = !shell->graphical();
+        if (closeAccepted) proc.halt(false);
+        else proc.unhalt();
         if (!pretend) {
             const QString shutdownCmd = QFileInfo(u"/usr/bin/shutdown"_s).isExecutable()
                 ? u"/usr/bin/shutdown"_s : u"/usr/sbin/shutdown"_s;
-            proc.exec(shutdownCmd, {u"-hP"_s, u"now"_s});
+            // A terminal close can interrupt a startup command's nested event loop.
+            MProcess shutdown;
+            (closeAccepted ? shutdown : proc).exec(shutdownCmd, {u"-hP"_s, u"now"_s});
         }
-    } else {
-        // Fully aborted installation (but not OOBE).
-        event->accept();
-        if (phase == PH_STARTUP) proc.halt(true);
-        if (checkmd5) checkmd5->halt(true);
+        return closeAccepted;
     }
+    closeAccepted = true;
+    if (phase == PH_STARTUP) proc.halt(shell->graphical());
+    if (checkmd5) checkmd5->halt(true);
+    return true;
 }
 
 // Override QDialog::reject() so Escape won't close the window.
@@ -849,19 +869,20 @@ void MInstall::reject() noexcept
 void MInstall::abortUI(bool manual, bool closing) noexcept
 {
     // ask for confirmation when installing (except for some steps that don't need confirmation)
-    if (abortion != AB_NO_ABORT) return; // Don't abort an abortion.
-    else if (phase > PH_READY && phase < PH_FINISHED) {
-        if (manual) {
-            if (!shell->confirmAbort()) return;
-            proc.log(u"MANUALLY ABORTED"_s, MProcess::LOG_FAIL);
-        }
+    if (abortion != AB_NO_ABORT) {
+        if (closing && abortion == AB_ABORTING) abortion = AB_CLOSING;
+        return;
+    }
+    if (manual && phase > PH_READY && phase < PH_FINISHED) {
+        if (!shell->confirmAbort()) return;
+        proc.log(u"MANUALLY ABORTED"_s, MProcess::LOG_FAIL);
     }
     // At this point the abortion has not been cancelled.
     abortion = closing ? AB_CLOSING : AB_ABORTING;
     switchPage(Step::SPLASH, Navigation::Direct);
     proc.halt(true);
     // Early phase bump if waiting on input, to trigger abortion cleanup.
-    if (manual && phase == PH_WAITING_FOR_INFO) processNextPhase();
+    if ((manual || closing) && phase == PH_WAITING_FOR_INFO) processNextPhase();
 }
 void MInstall::abortEndUI(bool closenow) noexcept
 {

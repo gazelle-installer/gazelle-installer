@@ -3,7 +3,6 @@
 #include <clocale>
 #include <csignal>
 #include <sys/eventfd.h>
-#include <poll.h>
 #include <unistd.h>
 #include "context.h"
 #include "minstall.h"
@@ -11,7 +10,7 @@
 #include "qmessagebox.h"
 #include "qtui/displaytext.h"
 #include "tuiform.h"
-#include <ncurses.h>
+#include "qtui/terminalinput.h"
 
 using namespace Qt::Literals::StringLiterals;
 using Wizard::Step;
@@ -73,6 +72,7 @@ void TuiShell::runAction(const std::function<void()> &action)
         action();
     }
     spinner.stop();
+    if (exitRequested) { WizardShell::exitWizard(exitCode); return; }
     if (pendingAdvance && !modal && !exitRequested) advanceTimer.start(0);
     requestRepaint();
 }
@@ -85,11 +85,12 @@ void TuiShell::requestRepaint()
 void TuiShell::setModal(bool active)
 {
     modal = active;
-    if (input) input->setEnabled(!active && !exitRequested);
+    if (input) input->setEnabled(!active && !exitRequested && !terminating);
     if (active) {
         readTimer.stop();
         paintTimer.stop();
     } else {
+        if (input && qtui::terminalClosePending()) { requestClose(false); return; }
         requestRepaint();
         if (input && !exitRequested) readTimer.start(0); // Drain any bytes already buffered by ncurses.
         if (pendingAdvance && !inAction && !exitRequested) advanceTimer.start(0);
@@ -137,7 +138,6 @@ bool TuiShell::confirmRebootCountdown()
     ui::Context::TerminalModal dialog;
     constexpr int countdownSeconds = 5;
     bool cancelled = false;
-    timeout(100); // 100 ms polling
 
     for (int remaining = countdownSeconds; remaining > 0 && !cancelled; --remaining) {
         for (int tick = 0; tick < 10 && !cancelled; ++tick) {
@@ -162,8 +162,8 @@ bool TuiShell::confirmRebootCountdown()
             }
             refresh();
 
-            int ch = getch();
-            if (ch == 'c' || ch == 'C' || ch == 27 /*Esc*/) {
+            const int ch = qtui::readModalKey(stdscr, 100);
+            if (ch == 'c' || ch == 'C' || ch == 3 || ch == 27 /*Esc*/) {
                 cancelled = true;
             } else if (ch == KEY_MOUSE) {
                 MEVENT event;
@@ -187,7 +187,7 @@ void TuiShell::initializeTerminal()
     std::setlocale(LC_ALL, "");
     initscr();
     start_color();
-    cbreak();
+    raw();
     noecho();
     keypad(stdscr, TRUE);
     set_escdelay(25);
@@ -203,6 +203,14 @@ int TuiShell::run()
     init_pair(1, COLOR_WHITE, COLOR_BLUE);
     init_pair(2, COLOR_BLACK, COLOR_WHITE);
     init_pair(3, COLOR_YELLOW, COLOR_BLUE);
+
+    qtui::TerminalCloseSignals closeSignals;
+    if (closeSignals.fd() < 0) { endwin(); return EXIT_FAILURE; }
+    QSocketNotifier terminate(closeSignals.fd(), QSocketNotifier::Read);
+    connect(&terminate, &QSocketNotifier::activated, this, [this, &terminate] {
+        terminate.setEnabled(false);
+        requestClose(false);
+    });
 
     const int wakeup = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (wakeup < 0) { endwin(); return EXIT_FAILURE; }
@@ -237,6 +245,7 @@ int TuiShell::run()
     });
     requestRepaint();
     const int result = qApp->exec();
+    terminate.setEnabled(false);
     resize.setEnabled(false);
     sigaction(SIGWINCH, &cursesResizeHandler, nullptr);
     resizeFd = -1;
@@ -253,19 +262,17 @@ int TuiShell::run()
 
 void TuiShell::readInput()
 {
-    if (!input || modal || exitRequested) return;
+    if (!input || modal || exitRequested || terminating) return;
     input->setEnabled(true);
     timeout(0);
     const int key = getch();
     timeout(-1); // Blocking dialogs own the terminal while dispatch runs.
-    if (key == ERR) {
-        pollfd terminal{STDIN_FILENO, POLLIN, 0};
-        if (poll(&terminal, 1, 0) > 0 && (terminal.revents & (POLLHUP | POLLERR | POLLNVAL)))
-            exitWizard(EXIT_FAILURE);
-        return;
-    }
+    if (qtui::terminalClosePending()) { requestClose(false); return; }
+    if (key == ERR) return;
 
-    if (key == KEY_RESIZE) {
+    if (key == 3) {
+        requestClose(true);
+    } else if (key == KEY_RESIZE) {
         clearok(stdscr, TRUE);
         requestRepaint();
     } else if (qtui::terminalTooSmall()) {
@@ -284,7 +291,24 @@ void TuiShell::readInput()
         runAction([this, key] { dispatchKey(key); });
     }
     // Drain until ERR, yielding between keys for a newly focused editor or popup to paint.
-    if (!exitRequested && !modal) readTimer.start(0);
+    if (!exitRequested && !terminating && !modal) readTimer.start(0);
+}
+
+void TuiShell::requestClose(bool interactive)
+{
+    if (exitRequested || terminating || (interactive && handlingClose)) return;
+    if (!interactive) {
+        terminating = true;
+        if (input) input->setEnabled(false);
+        readTimer.stop();
+        advanceTimer.stop();
+    }
+    const auto close = [this, interactive] {
+        QScopedValueRollback closing(handlingClose, true);
+        if (wizard.requestClose(interactive)) exitWizard(EXIT_SUCCESS);
+    };
+    if (inAction) close();
+    else runAction(close);
 }
 
 void TuiShell::dispatchKey(int key)
@@ -327,9 +351,13 @@ void TuiShell::deferAdvance(int step)
 
 void TuiShell::exitWizard(int code)
 {
+    if (exitRequested) return;
     exitRequested = true;
+    exitCode = code;
+    qtui::interruptTerminalInput();
     if (input) input->setEnabled(false);
-    WizardShell::exitWizard(code);
+    // Let synchronous page work unwind before stopping its nested process loops.
+    if (!inAction) WizardShell::exitWizard(code);
 }
 
 void TuiShell::renderProgressBar()
