@@ -284,6 +284,7 @@ void TuiShell::readInput()
     if (key == 3) {
         requestClose(true);
     } else if (key == KEY_RESIZE) {
+        previousButton = nextButton = {};
         clearok(stdscr, TRUE);
         requestRepaint();
     } else if (qtui::terminalTooSmall()) {
@@ -299,7 +300,7 @@ void TuiShell::readInput()
             forms.value(Step::TIPS)->handleKey(key);
         }
     } else {
-        runAction([this, key] { dispatchKey(key); });
+        runAction([this, key] { handleInput(key); });
     }
     // Drain until ERR, yielding between keys for a newly focused editor or popup to paint.
     if (!exitRequested && !terminating && !modal) readTimer.start(0);
@@ -322,29 +323,27 @@ void TuiShell::requestClose(bool interactive)
     else runAction(close);
 }
 
-void TuiShell::dispatchKey(int key)
+void TuiShell::handleInput(int key)
 {
     if (key == AltLeft || key == 16) {
-        if (wizard.canGoBack()) handleInput(AltLeft);
+        if (wizard.canGoBack()) handlePageKey(AltLeft);
     } else if (key == AltRight || key == 14) {
         if (wizard.canGoNext()) advance();
     } else if (key == KEY_MOUSE) {
         MEVENT event;
         if (getmouse(&event) != OK || !(event.bstate & (BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) return;
-        if (event.y == LINES - 1 && event.x >= 0 && event.x <= 20) {
-            if (wizard.canGoBack()) handleInput(AltLeft);
-        } else if (event.y == LINES - 1 && event.x >= 22 && event.x <= 38) {
-            if (wizard.canGoNext()) advance();
-        } else {
-            handleMouse(event.y, event.x, event.bstate);
-        }
+        if (event.y == LINES - 1) {
+            if (previousButton.contains(event.x, event.y) && wizard.canGoBack()) handlePageKey(AltLeft);
+            else if (nextButton.contains(event.x, event.y) && wizard.canGoNext()) advance();
+        } else handleMouse(event.y, event.x, event.bstate);
     } else {
-        handleInput(key);
+        handlePageKey(key);
     }
 }
 
 void TuiShell::switchPage(int next, const QString &)
 {
+    previousButton = nextButton = {};
     pendingAdvance = false;
     advanceTimer.stop();
     if (next > Step::END) return;
@@ -400,6 +399,7 @@ void TuiShell::renderProgressBar()
 
 void TuiShell::renderCurrentPage()
 {
+    previousButton = nextButton = {};
     const int step = wizard.getCurrentPage();
     auto *form = forms.value(step);
     if (!form) return;
@@ -407,35 +407,47 @@ void TuiShell::renderCurrentPage()
     erase();
     const QString name = qApp->applicationDisplayName();
     const auto append = [](QStringView text) {
-        addstr(qtui::displayLeft(text, COLS - getcurx(stdscr) - 1).toUtf8().constData());
+        const int x = getcurx(stdscr);
+        const QString visible = qtui::displayLeft(text, COLS - x - 1);
+        addstr(visible.toUtf8().constData());
+        return visible == text ? QRect(x, getcury(stdscr), qtui::displayWidth(visible), 1) : QRect();
     };
     move(0, 0);
+    //: %1 is the application name and %2 is the fixed quit key (Ctrl-C).
+    const QString header = tr("%1 (TUI Mode) - Press %2 to quit").arg(name, u"Ctrl-C"_s);
     if (wizard.canGoBack()) {
-        append(name + u" (TUI Mode) - Press Ctrl-C to quit (Ctrl-P = Back, Ctrl-N = Next)"_s);
+        append(header);
+        //: %1 and %2 are the fixed Back and Next keys (Ctrl-P and Ctrl-N).
+        append(u" "_s + tr("(%1 = Back, %2 = Next)").arg(u"Ctrl-P"_s, u"Ctrl-N"_s));
     } else {
         attron(COLOR_PAIR(2));
-        append(name + u" (TUI Mode) - Press Ctrl-C to quit"_s);
+        append(header);
         attroff(COLOR_PAIR(2));
         attron(A_DIM);
-        append(u" (Back unavailable)");
+        append(u" "_s + tr("(Back unavailable)"));
         attroff(A_DIM);
     }
-    mvaddstr(1, 0, "========================================================");
+    mvhline(1, 0, '=', COLS - 1);
     mvaddstr(2, 2, qtui::displayLeft(form->pageTitle(), COLS - 3).toUtf8().constData());
     if (step == Step::TIPS) renderProgressBar();
 
+    move(LINES - 1, 0);
     if (step == Step::TIPS) {
-        mvaddstr(LINES - 1, 0, "Installation in progress - please wait");
+        append(tr("Installation in progress - please wait"));
     } else if (step != Step::END) {
-        move(LINES - 1, 0);
-        if (!wizard.canGoBack()) attron(A_DIM);
-        addstr("[ Previous (Ctrl-P) ]");
-        attroff(A_DIM);
-        addch(' ');
-        if (!wizard.canGoNext()) attron(A_DIM);
-        addstr("[ Next (Ctrl-N) ]");
-        attroff(A_DIM);
-        append(u" | SPACE: Toggle | Ctrl-C: Quit");
+        const auto button = [&](const QString &label, bool enabled) {
+            if (!enabled) attron(A_DIM);
+            const QRect rect = append(label);
+            if (!enabled) attroff(A_DIM);
+            return enabled ? rect : QRect();
+        };
+        //: %1 is the fixed Previous key (Ctrl-P).
+        previousButton = button(tr("[ Previous (%1) ]").arg(u"Ctrl-P"_s), wizard.canGoBack());
+        append(u" ");
+        //: %1 is the fixed Next key (Ctrl-N).
+        nextButton = button(tr("[ Next (%1) ]").arg(u"Ctrl-N"_s), wizard.canGoNext());
+        //: %1 and %2 are the fixed toggle and quit keys (SPACE and Ctrl-C).
+        append(u" | "_s + tr("%1: Toggle | %2: Quit").arg(u"SPACE"_s, u"Ctrl-C"_s));
     }
 
     const auto footer = form->footer();
@@ -460,7 +472,7 @@ void TuiShell::advance()
     wizard.gotoPage(wizard.getCurrentPage() + 1);
 }
 
-void TuiShell::handleInput(int key)
+void TuiShell::handlePageKey(int key)
 {
     // Handle input based on current page
     if (auto *form = forms.value(wizard.getCurrentPage())) {

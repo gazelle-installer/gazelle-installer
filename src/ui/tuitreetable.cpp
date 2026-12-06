@@ -152,11 +152,17 @@ void TuiTreeTable::render(const QRect &rect)
             if (idx == current) attroff(A_REVERSE);
         }
     }
-    const int upWidth = qtui::displayWidth(u"▲ more");
-    const int downWidth = qtui::displayWidth(u"▼ more");
-    if (scroll > 0 && body.width() > upWidth) mvaddstr(body.bottom(), body.left(), "▲ more");
-    if (scroll + capacity() < rows.size() && body.width() > downWidth)
-        mvaddstr(body.bottom(), body.right() - downWidth + 1, "▼ more");
+    const bool above = scroll > 0;
+    const bool below = scroll + capacity() < rows.size();
+    const int markerWidth = above && below ? body.width() / 2 : body.width();
+    //: %1 is the up or down arrow indicating more rows in that direction.
+    const QString more = tr("%1 more");
+    if (above) drawText(QRect(body.left(), body.bottom(), markerWidth, 1), more.arg(u"▲"_s));
+    if (below) {
+        const QString down = qtui::displayLeft(more.arg(u"▼"_s), markerWidth);
+        const int width = qtui::displayWidth(down);
+        drawText(QRect(body.right() - width + 1, body.bottom(), width, 1), down);
+    }
     renderEditor();
 }
 

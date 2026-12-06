@@ -1,4 +1,5 @@
 #include "qtui/displaytext.h"
+#include <QCoreApplication>
 #include <QList>
 #include <QTextBoundaryFinder>
 #include <cwchar>
@@ -57,7 +58,8 @@ void drawSizeHint()
 {
     erase();
     curs_set(0);
-    mvaddstr(0, 0, displayLeft(u"Terminal too small (need 60 x 16)", COLS - 1).toUtf8().constData());
+    const QString hint = QCoreApplication::translate("qtui", "Terminal too small (need 60 x 16)");
+    mvaddstr(0, 0, displayLeft(hint, COLS - 1).toUtf8().constData());
 }
 
 } // namespace qtui

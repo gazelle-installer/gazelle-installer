@@ -56,4 +56,4 @@ fi
 
 echo "Using lupdate: $LUPDATE"
 
-"$LUPDATE" ../*.cpp ../*.h ../*.ui -ts *en.ts
+"$LUPDATE" ../*.cpp ../*.h ../*.ui ../src/ui ../qtui/src ../qtui/include -ts *en.ts

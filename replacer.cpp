@@ -311,7 +311,9 @@ bool Replacer::promptPass() noexcept
             mvwaddstr(win, 2, 2, qtui::displayLeft(tr("Password:"), width - 4).toUtf8().constData());
             mvwaddch(win, 3, 2, '[');
             mvwaddch(win, 3, width - 3, ']');
-            mvwaddstr(win, 5, 2, "ENTER=OK  ESC=Ignore");
+            //: %1 and %2 are the fixed accept and ignore keys (ENTER and ESC).
+            const QString hint = tr("%1=OK  %2=Ignore").arg(u"ENTER"_s, u"ESC"_s);
+            mvwaddstr(win, 5, 2, qtui::displayLeft(hint, width - 4).toUtf8().constData());
             curs_set(1);
             do {
                 const int stars = qMin(qtui::graphemeCount(password), width - 7);

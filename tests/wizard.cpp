@@ -15,6 +15,7 @@
 #include <QTextBrowser>
 #include <QTreeWidget>
 #include <QTimer>
+#include <QTranslator>
 #include <algorithm>
 #include <cstdio>
 #include <csignal>
@@ -31,6 +32,8 @@
 #include "ui/itemeditor.h"
 #include "ui/qtform.h"
 #include "ui/tuishell.h"
+#include "qtui/displaytext.h"
+#include "qtui/tmessagebox.h"
 #include "qtui/terminalinput.h"
 
 using Wizard::Step;
@@ -519,6 +522,62 @@ esac
     if (!QFile::remove("lsblk") || !QFile::remove("cryptsetup")) qFatal("Could not remove Replace fixtures");
 }
 
+static void checkTranslatedTerminal(MInstall &window, TuiShell &shell)
+{
+    struct Translator : QTranslator {
+        QString previous = QString(18, u'界') + QStringLiteral(" (%1)");
+        QString next = QStringLiteral("N<%1>");
+        bool isEmpty() const override { return false; }
+        QString translate(const char *context, const char *source, const char *, int) const override {
+            if (QByteArrayView(context) == "TuiShell") {
+                if (QByteArrayView(source) == "[ Previous (%1) ]") return previous;
+                if (QByteArrayView(source) == "[ Next (%1) ]") return next;
+            }
+            if (QByteArrayView(context) == "QPlatformTheme" && QByteArrayView(source) == "&Yes")
+                return QStringLiteral("A && B(&Y)");
+            return {};
+        }
+    } translator;
+    if (!qApp->installTranslator(&translator)) qFatal("Could not install terminal translation fixture");
+
+    qtui::TMessageBox box;
+    box.setStandardButtons(qtui::TMessageBox::Yes | qtui::TMessageBox::No);
+    box.show();
+    box.render();
+    QByteArray row(COLS + 1, '\0');
+    mvinnstr((LINES - 10) / 2 + 7, 0, row.data(), COLS);
+    if (!row.contains("[ A & B ]") || !row.contains("[ No ]"))
+        qFatal("Standard button translation, mnemonic removal or English fallback failed");
+
+    mousemask(ALL_MOUSE_EVENTS, nullptr);
+    auto click = [&](int x, Step expected) {
+        MEVENT event{};
+        event.y = LINES - 1;
+        event.x = x;
+        event.bstate = BUTTON1_CLICKED;
+        if (ungetmouse(&event) == ERR) qFatal("Could not queue footer click");
+        shell.handleInput(qtui::readKey(stdscr));
+        if (window.getCurrentPage() != expected) qFatal("Unexpected footer click target at column %d", x);
+    };
+    const int nextX = qtui::displayWidth(translator.previous.arg(QStringLiteral("Ctrl-P"))) + 1;
+    shell.renderCurrentPage();
+    if ((mvinch(LINES - 1, nextX) & A_CHARTEXT) != 'N') qFatal("Translated Next drawn at wrong column");
+    click(22, Step::SWAP); // The old Next position now falls on disabled Previous.
+    click(nextX + 2, Step::NETWORK);
+    shell.renderCurrentPage();
+    click(1, Step::SWAP); // Enabled Previous uses its translated rectangle.
+
+    translator.next = QString(COLS, u'N') + QStringLiteral(" %1");
+    shell.renderCurrentPage();
+    if ((mvinch(LINES - 1, nextX) & A_CHARTEXT) != 'N') qFatal("Expected a partially visible Next");
+    click(nextX, Step::SWAP);
+    translator.previous = QString(COLS, u'P') + QStringLiteral(" %1");
+    shell.renderCurrentPage();
+    click(nextX, Step::SWAP); // Next is entirely offscreen.
+    qApp->removeTranslator(&translator);
+    shell.renderCurrentPage();
+}
+
 static void checkPendingSwapSize(MInstall &window)
 {
     auto &terminal = dynamic_cast<TuiShell &>(window.frontend());
@@ -782,6 +841,7 @@ int main(int argc, char **argv)
         expect(start);
         if (mode == "regular") checkCountdownCancel(window, tui);
         if (tui && mode == "regular") {
+            checkTranslatedTerminal(window, *terminalShell);
             checkTerminalConfirmations(window.frontend());
             checkReplacePassphrase(window, keys[1]);
             checkPendingSwapSize(window);

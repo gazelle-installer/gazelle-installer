@@ -18,6 +18,7 @@
 
 #include "tuipartitions.h"
 #include "crypto.h"
+#include "qtui/displaytext.h"
 #include <cstdlib>
 #include <ncurses.h>
 
@@ -72,12 +73,16 @@ void TuiPartitions::render(int lastRow)
     table.render(body);
     if (unlockIndex.isValid()) {
         applyButton.hide();
-        mvaddstr(lastRow, 2, "Password:");
-        password.setPosition(lastRow, 12);
+        const QString label = qtui::displayLeft(tr("Password:"), COLS / 3);
+        mvaddstr(lastRow, 2, label.toUtf8().constData());
+        const int editX = 3 + qtui::displayWidth(label);
+        password.setPosition(lastRow, editX);
         password.setFocus(passwordFocus);
         password.render();
         if (!passwordFocus) attron(A_REVERSE);
-        mvprintw(lastRow, 38, "[%c] Add to crypttab", addToCrypttab ? 'X' : ' ');
+        const int checkX = editX + 26; // The password field occupies 24 columns plus its brackets.
+        const QString check = (addToCrypttab ? u"[X] "_s : u"[ ] "_s) + tr("Add to crypttab");
+        mvaddstr(lastRow, checkX, qtui::displayLeft(check, COLS - checkX - 1).toUtf8().constData());
         if (!passwordFocus) attroff(A_REVERSE);
     } else if (table.editorKind() == ItemEditor::Kind::None) {
         if (password.isVisible()) endUnlock();
@@ -113,29 +118,41 @@ QList<TuiForm::HintLine> TuiPartitions::footer()
 {
     const auto *device = parts.item(table.currentIndex());
     if (!errorMessage().isEmpty()) return {{{errorMessage()}}};
+    const auto binding = [](QStringView key, const QString &action) {
+        //: %1 is a fixed terminal key or key combination. %2 describes its action.
+        return tr("%1: %2").arg(key, action);
+    };
+    const auto sep = u" | "_s;
     if (unlockIndex.isValid()) {
-        QList<HintLine> lines{{{u"ENTER: unlock | TAB: switch focus | ESC: cancel"_s}}};
+        QList<HintLine> lines{{{binding(u"ENTER", tr("unlock")) + sep + binding(u"TAB", tr("switch focus"))
+                                + sep + binding(u"ESC", tr("cancel"))}}};
         if (!unlockError.isEmpty()) lines.append(HintLine{{unlockError}});
         return lines;
     }
+    const QString applyCancel = binding(u"ENTER", tr("apply")) + sep + binding(u"ESC", tr("cancel"));
     switch (table.editorKind()) {
     case ItemEditor::Kind::Number:
-        if (table.editingSize()) return {{{u"Type number | G/M: switch units | X: MAX | ENTER: apply | ESC: cancel"_s}}};
+        if (table.editingSize()) return {{{tr("Type number") + sep + binding(u"G/M", tr("switch units"))
+                                          + sep + binding(u"X", u"MAX"_s) + sep + applyCancel}}};
         [[fallthrough]];
-    case ItemEditor::Kind::Text: return {{{u"ENTER: apply | ESC: cancel"_s}}};
-    case ItemEditor::Kind::Choice: return {{{u"UP/DOWN: select option | ENTER: apply | ESC: cancel"_s}}};
+    case ItemEditor::Kind::Text: return {{{applyCancel}}};
+    case ItemEditor::Kind::Choice: return {{{binding(u"UP/DOWN", tr("select option")) + sep + applyCancel}}};
     case ItemEditor::Kind::None: break;
     }
-    HintLine commands{{u"R: reload | P: partition manager | TAB: focus apply"_s}};
-    if (commandAvailable('u', device)) commands.append({u" | U: unlock"_s});
-    if (commandAvailable('l', device)) commands.append({u" | L: lock"_s});
-    if (commandAvailable('t', device)) commands.append({u" | T: crypttab"_s});
+    HintLine commands{{binding(u"R", tr("reload")) + sep + binding(u"P", tr("partition manager"))
+                       + sep + binding(u"TAB", tr("focus apply"))}};
+    if (commandAvailable('u', device)) commands.append({sep + binding(u"U", tr("unlock"))});
+    if (commandAvailable('l', device)) commands.append({sep + binding(u"L", tr("lock"))});
+    if (commandAvailable('t', device)) commands.append({sep + binding(u"T", tr("crypttab"))});
     return {
-        {{u"C: clear drive"_s, commandAvailable('c', device)}, {u" | A: add partition"_s, commandAvailable('a', device)},
-            {u" | D: delete"_s, commandAvailable('d', device)}, {u" | N: new subvol"_s, commandAvailable('n', device)},
-            {u" | S: scan subvols"_s, commandAvailable('s', device)}},
+        {{binding(u"C", tr("clear drive")), commandAvailable('c', device)},
+            {sep + binding(u"A", tr("add partition")), commandAvailable('a', device)},
+            {sep + binding(u"D", tr("delete")), commandAvailable('d', device)},
+            {sep + binding(u"N", tr("new subvol")), commandAvailable('n', device)},
+            {sep + binding(u"S", tr("scan subvols")), commandAvailable('s', device)}},
         commands,
-        {{u"UP/DOWN: select | LEFT/RIGHT: column | ENTER: edit | SPACE: toggle encrypt"_s}}
+        {{binding(u"UP/DOWN", tr("select")) + sep + binding(u"LEFT/RIGHT", tr("column"))
+          + sep + binding(u"ENTER", tr("edit")) + sep + binding(u"SPACE", tr("toggle encrypt"))}}
     };
 }
 

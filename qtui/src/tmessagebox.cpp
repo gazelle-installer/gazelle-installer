@@ -1,7 +1,9 @@
 #include "qtui/displaytext.h"
 #include "qtui/tmessagebox.h"
-#include "qtui/terminalinput.h"
+#include <QCoreApplication>
 #include <QList>
+#include <QRegularExpression>
+#include "qtui/terminalinput.h"
 
 namespace qtui {
 
@@ -62,19 +64,26 @@ QList<TMessageBox::StandardButton> TMessageBox::getButtonList() const noexcept
 
 QString TMessageBox::getButtonText(StandardButton button) const noexcept
 {
+    const char *source;
     switch (button) {
-        case Ok: return "OK";
-        case Yes: return "Yes";
-        case No: return "No";
-        case Cancel: return "Cancel";
-        case Save: return "Save";
-        case Discard: return "Discard";
-        case Close: return "Close";
-        case Abort: return "Abort";
-        case Retry: return "Retry";
-        case Ignore: return "Ignore";
-        default: return "";
+        case Ok: source = "OK"; break;
+        case Yes: source = "&Yes"; break;
+        case No: source = "&No"; break;
+        case Cancel: source = "Cancel"; break;
+        case Save: source = "Save"; break;
+        case Discard: source = "Discard"; break;
+        case Close: source = "Close"; break;
+        case Abort: source = "Abort"; break;
+        case Retry: source = "Retry"; break;
+        case Ignore: source = "Ignore"; break;
+        default: return {};
     }
+    QString label = QCoreApplication::translate("QPlatformTheme", source);
+    // Qt catalogs use both "&Yes" and suffixes such as "はい(&Y)". Keep escaped &&.
+    static const QRegularExpression suffix(QStringLiteral(R"(\s*\(&[A-Za-z0-9]\)$)"));
+    label.remove(suffix);
+    for (qsizetype i = 0; (i = label.indexOf(u'&', i)) >= 0; ++i) label.remove(i, 1);
+    return label;
 }
 
 void TMessageBox::render() noexcept
@@ -149,14 +158,14 @@ void TMessageBox::render() noexcept
 
     int buttonY = startY + height - 3;
     const bool showAll = buttonAreaWidth <= width - 2;
-    const int totalBtnWidth = showAll ? buttonAreaWidth : displayWidth(getButtonText(btnList[selectedButton])) + 4;
+    const int totalBtnWidth = showAll ? buttonAreaWidth : qMin(width - 2, displayWidth(getButtonText(btnList[selectedButton])) + 4);
     int btnStartX = startX + (width - totalBtnWidth) / 2;
 
     int currentX = btnStartX;
     buttonRects.resize(btnList.size());
     for (int i = 0; i < btnList.size(); ++i) {
         if (!showAll && i != selectedButton) continue;
-        QString btnText = "[ " + getButtonText(btnList[i]) + " ]";
+        const QString btnText = "[ " + displayLeft(getButtonText(btnList[i]), width - 6) + " ]";
 
         if (i == selectedButton) {
             attron(COLOR_PAIR(2) | A_BOLD);

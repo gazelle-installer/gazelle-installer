@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMap>
+#include <QRect>
 #include <QSocketNotifier>
 #include <QTimer>
 
@@ -8,6 +9,7 @@
 
 class TuiShell final : public WizardShell
 {
+    Q_OBJECT
 public:
     static constexpr int AltLeft = 600;
     static constexpr int AltRight = 601;
@@ -36,11 +38,12 @@ private:
     void renderProgressBar();
     void requestRepaint();
     void readInput();
-    void dispatchKey(int key);
+    void handlePageKey(int key);
     void runAction(const std::function<void()> &action);
     void setModal(bool active);
     void requestClose(bool interactive);
     QMap<int, ui::TuiForm *> forms;
+    QRect previousButton, nextButton;
     int exitCode = 0;
     int spinnerTick = 0;
     QSocketNotifier *input = nullptr; // Owned by run() for the lifetime of the event loop.
