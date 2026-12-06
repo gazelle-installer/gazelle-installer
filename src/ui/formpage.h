@@ -29,6 +29,7 @@ public:
     QString group;
     QString description;
     bool enabled = true;
+    int passwordLimit = 0;
     bool isCheckBox() const { return current.metaType().id() == QMetaType::Bool; }
     const QVariant &value() const { return current; }
     void setValue(const QVariant &value);
@@ -44,6 +45,21 @@ private:
     bool configError = false;
 };
 
+struct FormError {
+    const FormField *field = nullptr;
+    QString message;
+    QString detail;
+};
+
+struct PasswordFields {
+    PasswordFields(const QString &key, const QString &label, const QString &repeatLabel, int minimum, int limit);
+    FormField password;
+    FormField repeat;
+    const int minimum;
+    FormError error() const;
+    void load(MSettings &config);
+};
+
 struct FormPage {
     QString title;
     QList<FormField *> fields;
@@ -53,15 +69,11 @@ struct FormPage {
     QString nextLabel{};
     std::function<QString()> introduction{};
 
+    QList<PasswordFields *> passwords{};
     const FormField *missingChoice() const;
+    FormError inputError() const;
 
     void manageConfig(MSettings &config) const;
-};
-
-struct FormError {
-    const FormField *field = nullptr;
-    QString message;
-    QString detail;
 };
 
 } // namespace ui

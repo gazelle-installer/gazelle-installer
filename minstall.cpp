@@ -154,7 +154,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
         setupPageInstallationTUI();
         setupPageReplaceTUI();
         setupPagePartitionsTUI();
-        setupPageEncryptionTUI();
         setupPageConfirmTUI();
         setupPageBootTUI();
         setupPageSwapTUI();
@@ -262,9 +261,6 @@ bool MInstall::tuiWantsEsc() const noexcept
     }
 
     // Treat focused text fields as ESC targets so the app doesn't quit.
-    if (currentPageIndex == Step::ENCRYPTION) {
-        return true;
-    }
     if (currentPageIndex == Step::SWAP) {
         return (tui_focusSwap == 1 || tui_focusSwap == 2 || tui_focusSwap == 6 || tui_focusSwap == 8);
     }
@@ -308,13 +304,9 @@ bool MInstall::canGoNext() const noexcept
     }
 
     const auto form = forms.constFind(currentPageIndex);
-    if (form != forms.cend()) return !form->page->missingChoice();
+    if (form != forms.cend()) return !form->page->inputError().field;
 
     switch (currentPageIndex) {
-    case Step::ENCRYPTION:
-        // Can't proceed without valid encryption
-        return crypto && crypto->valid();
-
     case Step::TIPS:
         // Can't proceed during installation
         return false;
@@ -494,6 +486,13 @@ MInstall::~MInstall() {
 void MInstall::registerPages()
 {
     forms = {
+        {Step::ENCRYPTION, {
+            .page = &crypto->encryptionPage(),
+            .onLeave = [this](int next) -> int {
+                if (next < Step::ENCRYPTION) return gui.radioEntireDrive->isChecked() ? Step::INSTALLATION : Step::PARTITIONS;
+                return next;
+            }
+        }},
         {Step::SERVICES, {
             .page = &oobe->servicesPage(),
             .onEnter = [this] { oobe->beginServiceSelection(); },
@@ -529,9 +528,9 @@ void MInstall::registerPages()
             it->gui = new ui::QtForm(*it->page, gui.widgetStack);
             widget = it->gui;
             for (const ui::FormField *field : it->page->fields) {
-                if (!field->choices.isEmpty()) {
+                if (!field->choices.isEmpty() || field->passwordLimit) {
                     connect(field, &ui::FormField::valueChanged, this, [this, step = it.key(), page = it->page] {
-                        if (currentPageIndex == step) gui.pushNext->setEnabled(!page->missingChoice());
+                        if (currentPageIndex == step) gui.pushNext->setEnabled(!page->inputError().field);
                     });
                 }
             }
@@ -570,6 +569,7 @@ void MInstall::startup()
         gotoPage(Step::SERVICES);
     });
 
+    crypto = new Crypto(proc, this);
     if (!modeOOBE) {
         // Check for a bad combination, like 32-bit ISO and 64-bit UEFI.
         if (core.detectEFI(true)==64 && core.detectArch()=="i686"_L1) {
@@ -608,7 +608,6 @@ void MInstall::startup()
             checkmd5 = new CheckMD5(proc, gui.labelSplash);
         }
 
-        crypto = new Crypto(proc, gui, this);
         partman = new PartMan(proc, core, gui, *crypto, appConf, appArgs, this);
         base = new Base(proc, core, *partman, appConf, appArgs);
         bootman = new BootMan(proc, core, *partman, gui, appConf, appArgs, this);
@@ -1028,10 +1027,8 @@ int MInstall::showPage(int curr, int next) noexcept
         gui.boxMain->unsetCursor();
     } else if (const auto form = forms.constFind(curr); form != forms.cend()) {
         if (next > curr) {
-            ui::FormError error;
-            if (const auto *field = form->page->missingChoice()) {
-                error = {field, tr("Please select an option to continue."), {}};
-            } else if (form->validate) {
+            ui::FormError error = form->page->inputError();
+            if (!error.field && form->validate) {
                 error = form->validate();
             }
             if (error.field) {
@@ -1143,11 +1140,6 @@ int MInstall::showPage(int curr, int next) noexcept
             return Step::CONFIRM;
         }
         return Step::INSTALLATION;
-    } else if (curr == Step::ENCRYPTION && next < curr) {
-        if (gui.radioEntireDrive->isChecked()) {
-            return Step::INSTALLATION;
-        }
-        return Step::PARTITIONS;
     } else if (curr == Step::CONFIRM) {
         if (ui::Context::isGUI()) {
             gui.treeConfirm->clear(); // Revisiting a step produces a fresh confirmation list.
@@ -1241,7 +1233,7 @@ void MInstall::pageDisplayed(int next) noexcept
     const auto form = forms.constFind(next);
     if (form != forms.cend()) {
         gui.textHelp->setText(form->page->help);
-        enableNext = !form->page->missingChoice();
+        enableNext = !form->page->inputError().field;
     }
     switch (next) {
     case Step::SPLASH:
@@ -1385,12 +1377,6 @@ void MInstall::pageDisplayed(int next) noexcept
             "<p><b>"_L1 + tr("Virtual Devices") + "</b><br/>"_L1
             + tr("If the installer detects any virtual devices such as opened LUKS partitions, LVM logical volumes or software-based RAID volumes, they may be used for the installation.") + "</p>"_L1
             "<p>"_L1 + tr("The use of virtual devices (beyond preserving encrypted file systems) is an advanced feature. You may have to edit some files (eg. initramfs, crypttab, fstab) to ensure the virtual devices used are created upon boot.") + "</p>"_L1);
-        break;
-
-    case Step::ENCRYPTION: // Disk encryption.
-        gui.textHelp->setText("<p><b>"_L1 + tr("Encryption") + "</b><br/>"_L1
-            + tr("You have chosen to encrypt at least one volume, and more information is required before continuing.") + "</p>"_L1);
-        enableNext = crypto->valid();
         break;
 
     case Step::CONFIRM: // Confirmation and review.
@@ -2463,53 +2449,6 @@ void MInstall::syncSwapTuiFromGui() noexcept
     if (tui_labelZramRecPercent) tui_labelZramRecPercent->setEnabled(zramEnabled && zramPercent);
     if (tui_textZramSize) tui_textZramSize->setEnabled(zramEnabled && zramSize);
     if (tui_labelZramRecSize) tui_labelZramRecSize->setEnabled(zramEnabled && zramSize);
-}
-
-void MInstall::setupPageEncryptionTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageEncryption...";
-
-    tui_labelEncryptionTitle = new ui::QLabel();
-    tui_labelEncryptionTitle->setPosition(2, 2);
-    tui_labelEncryptionTitle->setText(tr("Encryption options"));
-    tui_labelEncryptionTitle->show();
-
-    tui_labelCryptoPass = new ui::QLabel();
-    tui_labelCryptoPass->setPosition(4, 4);
-    tui_labelCryptoPass->setText(tr("Encryption password:"));
-    tui_labelCryptoPass->show();
-
-    tui_textCryptoPass = new ui::QLineEdit();
-    tui_textCryptoPass->setPosition(4, 28);
-    tui_textCryptoPass->setWidth(26);
-    tui_textCryptoPass->setEchoMode(QLineEdit::Password);
-    tui_textCryptoPass->show();
-
-    tui_labelCryptoPass2 = new ui::QLabel();
-    tui_labelCryptoPass2->setPosition(6, 4);
-    tui_labelCryptoPass2->setText(tr("Confirm password:"));
-    tui_labelCryptoPass2->show();
-
-    tui_textCryptoPass2 = new ui::QLineEdit();
-    tui_textCryptoPass2->setPosition(6, 28);
-    tui_textCryptoPass2->setWidth(26);
-    tui_textCryptoPass2->setEchoMode(QLineEdit::Password);
-    tui_textCryptoPass2->show();
-
-    if (tui_textCryptoPass) {
-        tui_textCryptoPass->setText(gui.textCryptoPass->text());
-        tui_textCryptoPass->setFocus();
-    }
-    if (tui_textCryptoPass2) {
-        tui_textCryptoPass2->setText(gui.textCryptoPass2->text());
-    }
-
-    tui_focusEncryption = 0;
-    tui_encryptionError.clear();
 }
 
 void MInstall::setupPageUserAccountsTUI() noexcept
@@ -3687,56 +3626,6 @@ void MInstall::renderPageSwap() noexcept
     mvprintw(21, 2, "ENTER: continue | Backspace: go back");
 }
 
-void MInstall::renderPageEncryption() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    if (tui_textCryptoPass && tui_focusEncryption != 0) {
-        tui_textCryptoPass->setText(gui.textCryptoPass->text());
-    }
-    if (tui_textCryptoPass2 && tui_focusEncryption != 1) {
-        tui_textCryptoPass2->setText(gui.textCryptoPass2->text());
-    }
-
-    if (tui_labelEncryptionTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelEncryptionTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelCryptoPass) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelCryptoPass->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textCryptoPass) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textCryptoPass->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_labelCryptoPass2) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelCryptoPass2->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    if (tui_textCryptoPass2) {
-        auto* tuiWidget = dynamic_cast<qtui::TLineEdit*>(tui_textCryptoPass2->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (!tui_encryptionError.isEmpty()) {
-        mvprintw(8, 2, "%s", tui_encryptionError.toUtf8().constData());
-    }
-    mvprintw(9, 2, "TAB to switch fields, ENTER to continue");
-}
-
 void MInstall::renderPageUserAccounts() noexcept
 {
     if (!ui::Context::isTUI()) {
@@ -3970,8 +3859,6 @@ void MInstall::renderCurrentPage() noexcept
         renderPageReplace();
     } else if (currentPageIndex == Step::PARTITIONS) {
         renderPagePartitions();
-    } else if (currentPageIndex == Step::ENCRYPTION) {
-        renderPageEncryption();
     } else if (currentPageIndex == Step::CONFIRM) {
         renderPageConfirm();
     } else if (currentPageIndex == Step::BOOT) {
@@ -4718,52 +4605,6 @@ void MInstall::handleInput(int key) noexcept
                 selectedDevice->addToCrypttab = !selectedDevice->addToCrypttab;
             } else {
                 beep();
-            }
-        }
-    } else if (currentPageIndex == Step::ENCRYPTION) {
-        qtui::TLineEdit* passFields[2] = {nullptr, nullptr};
-
-        if (tui_textCryptoPass) {
-            passFields[0] = dynamic_cast<qtui::TLineEdit*>(tui_textCryptoPass->tuiWidget());
-        }
-        if (tui_textCryptoPass2) {
-            passFields[1] = dynamic_cast<qtui::TLineEdit*>(tui_textCryptoPass2->tuiWidget());
-        }
-
-        if (key != '\n' && key != KEY_ENTER && key != TUI_KEY_ALT_LEFT) {
-            tui_encryptionError.clear();
-        }
-
-        if (key == TUI_KEY_ALT_LEFT) {
-            gotoPage(currentPageIndex - 1);
-            return;
-        } else if (key == 27) {
-            tui_focusEncryption = (tui_focusEncryption + 1) % 2;
-        } else if (key == '\t' || key == KEY_DOWN) {
-            tui_focusEncryption = (tui_focusEncryption + 1) % 2;
-        } else if (key == KEY_UP) {
-            tui_focusEncryption = (tui_focusEncryption + 1) % 2;
-        } else if (key == '\n' || key == KEY_ENTER) {
-            const QString pass1 = gui.textCryptoPass->text();
-            const QString pass2 = gui.textCryptoPass2->text();
-            const bool match = !pass1.isEmpty() && pass1 == pass2;
-            if (match && (!crypto || crypto->valid())) {
-                gotoPage(currentPageIndex + 1);
-            } else {
-                tui_encryptionError = tr("Passwords must match and not be empty.");
-            }
-        } else if (passFields[tui_focusEncryption]) {
-            passFields[tui_focusEncryption]->handleKey(key);
-            if (tui_focusEncryption == 0) {
-                gui.textCryptoPass->setText(passFields[0]->text());
-            } else if (tui_focusEncryption == 1) {
-                gui.textCryptoPass2->setText(passFields[1]->text());
-            }
-        }
-
-        for (int i = 0; i < 2; ++i) {
-            if (passFields[i]) {
-                passFields[i]->setFocus(i == tui_focusEncryption);
             }
         }
     } else if (currentPageIndex == Step::CONFIRM) {
@@ -5637,28 +5478,6 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
                         gotoAfterPartitionsTui();
                     }
                 }
-            }
-        }
-    } else if (currentPageIndex == Step::ENCRYPTION) {
-        qtui::TLineEdit* passFields[2] = {nullptr, nullptr};
-
-        if (tui_textCryptoPass) {
-            passFields[0] = dynamic_cast<qtui::TLineEdit*>(tui_textCryptoPass->tuiWidget());
-        }
-        if (tui_textCryptoPass2) {
-            passFields[1] = dynamic_cast<qtui::TLineEdit*>(tui_textCryptoPass2->tuiWidget());
-        }
-
-        for (int i = 0; i < 2; ++i) {
-            if (passFields[i] && passFields[i]->handleMouse(mouseY, mouseX)) {
-                tui_focusEncryption = i;
-                break;
-            }
-        }
-
-        for (int i = 0; i < 2; ++i) {
-            if (passFields[i]) {
-                passFields[i]->setFocus(i == tui_focusEncryption);
             }
         }
     } else if (currentPageIndex == Step::SWAP) {

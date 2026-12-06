@@ -38,8 +38,8 @@ static constexpr qsizetype GEN_WORD_MAX     = 6;    // Maximum number of charact
 static constexpr size_t GEN_NUMBER_MAX      = 999;  // Numbers will go from 0 to GEN_NUMBER_MAX without duplicates.
 static constexpr size_t GEN_WORD_NUM_RATIO  = 3;    // Ratio N:1 of words to numbers (if less than GEN_NUMBER_MAX).
 
-PassEdit::PassEdit(QLineEdit *master, QLineEdit *slave, int min, QObject *parent) noexcept
-    : QObject(parent), master(master), slave(slave), min(min)
+PassEdit::PassEdit(QLineEdit *master, QLineEdit *slave, int min, QObject *parent, bool clearRepeat) noexcept
+    : QObject(parent), master(master), slave(slave), min(min), clearRepeat(clearRepeat)
 {
     disconnect(master);
     disconnect(slave);
@@ -63,6 +63,7 @@ PassEdit::PassEdit(QLineEdit *master, QLineEdit *slave, int min, QObject *parent
     actionGauge = slave->addAction(QIcon(":/gauge/0"), QLineEdit::TrailingPosition);
 
     masterTextChanged(master->text());
+    if (!slave->text().isEmpty()) slaveTextChanged(slave->text());
 }
 
 void PassEdit::generate() noexcept
@@ -131,7 +132,7 @@ bool PassEdit::eventFilter(QObject *watched, QEvent *event) noexcept
 
 void PassEdit::masterTextChanged(const QString &text) noexcept
 {
-    slave->clear();
+    if (clearRepeat) slave->clear();
     master->setPalette(QPalette());
     slave->setPalette(QPalette());
     const bool valid = (text.isEmpty() && min == 0);

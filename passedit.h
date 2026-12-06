@@ -31,6 +31,7 @@ private:
     QAction *actionGauge = nullptr;
     QString gentext;
     int min;
+    bool clearRepeat;
     bool lastValid = false;
     void generate() noexcept;
     void masterContextMenu(const QPoint &pos) noexcept;
@@ -39,7 +40,7 @@ private:
     void eyeToggled(bool checked) noexcept;
     bool eventFilter(QObject *watched, QEvent *event) noexcept;
 public:
-    PassEdit(QLineEdit *master, QLineEdit *slave, int min=0, QObject *parent = nullptr) noexcept;
+    PassEdit(QLineEdit *master, QLineEdit *slave, int min=0, QObject *parent = nullptr, bool clearRepeat = true) noexcept;
     inline int minimum() const noexcept { return min; }
     inline bool valid() const noexcept { return lastValid; }
     inline bool confirmed() const noexcept { return (slave->text() == master->text()); }

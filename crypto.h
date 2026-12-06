@@ -20,21 +20,20 @@
 #define CRYPTO_H
 
 #include <QObject>
-#include "ui_meinstall.h"
-#include "passedit.h"
+#include "ui/formpage.h"
 #include "partman.h"
 
 class Crypto : public QObject
 {
     Q_OBJECT
     class MProcess &proc;
-    class Ui::MeInstall &gui;
-    PassEdit pass;
+    ui::PasswordFields pass;
+    ui::FormPage page;
     bool cryptsupport;
 public:
-    Crypto(class MProcess &mproc, Ui::MeInstall &ui, QObject *parent = nullptr);
+    Crypto(class MProcess &mproc, QObject *parent = nullptr);
     bool manageConfig(class MSettings &config) noexcept;
-    bool valid() const noexcept;
+    const ui::FormPage &encryptionPage() const { return page; }
     inline bool supported() const noexcept { return cryptsupport; }
     void formatAll(const class PartMan &partman);
     bool open(class PartMan::Device *part, const class QByteArray &password, bool readonly = false) noexcept;

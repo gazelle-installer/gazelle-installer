@@ -81,8 +81,6 @@ private:
     int currentPageIndex = 0;  // Track current page for TUI rendering
     int tui_focusInstallation = 0;
     int tui_focusInstallationField = 0;
-    int tui_focusEncryption = 0;
-    QString tui_encryptionError;
     QString tui_userError;
     bool tui_confirmEmptyUserPass = false;
     bool tui_confirmEmptyRootPass = false;
@@ -288,12 +286,6 @@ private:
     class ui::QLabel *tui_labelZramRecSize = nullptr;
     qtui::TButtonGroup *tui_zramButtonGroup = nullptr;
 
-    // TUI wrapper widgets for pageEncryption
-    class ui::QLabel *tui_labelEncryptionTitle = nullptr;
-    class ui::QLabel *tui_labelCryptoPass = nullptr;
-    class ui::QLineEdit *tui_textCryptoPass = nullptr;
-    class ui::QLabel *tui_labelCryptoPass2 = nullptr;
-    class ui::QLineEdit *tui_textCryptoPass2 = nullptr;
 
     QPixmap helpBackdrop;
     // Splash screen
@@ -336,7 +328,6 @@ private:
     void setupPageReplaceTUI() noexcept;
     void setupPagePartitionsTUI() noexcept;
     void setupPageSwapTUI() noexcept;
-    void setupPageEncryptionTUI() noexcept;
     void syncInstallationTuiFromGui() noexcept;
     void syncSwapTuiFromGui() noexcept;
     void renderPageEnd() noexcept;
@@ -351,5 +342,4 @@ private:
     void renderPageReplace() noexcept;
     void renderPagePartitions() noexcept;
     void renderPageSwap() noexcept;
-    void renderPageEncryption() noexcept;
 };

@@ -10,6 +10,7 @@
 #include <QVBoxLayout>
 #include "qtform.h"
 #include "msettings.h"
+#include "passedit.h"
 
 namespace ui {
 
@@ -50,6 +51,10 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
             editor = check;
         } else {
             auto *edit = new ::QLineEdit(field->value().toString(), group);
+            if (field->passwordLimit) {
+                edit->setMaxLength(field->passwordLimit);
+                edit->setEchoMode(::QLineEdit::Password);
+            }
             edit->setPlaceholderText(field->placeholder);
             connect(edit, &::QLineEdit::textChanged, field, &FormField::setValue);
             connect(field, &FormField::valueChanged, edit, [edit](const QVariant &value) {
@@ -62,6 +67,10 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
         }
         editor->setEnabled(field->enabled);
         editors.insert(field, editor);
+    }
+    for (const auto *pair : page.passwords) {
+        new PassEdit(qobject_cast<::QLineEdit *>(editorFor(&pair->password)),
+            qobject_cast<::QLineEdit *>(editorFor(&pair->repeat)), pair->minimum, this, false);
     }
 }
 

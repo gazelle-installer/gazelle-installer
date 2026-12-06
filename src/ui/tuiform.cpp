@@ -46,6 +46,10 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
         } else {
             auto *edit = new qtui::TLineEdit(field->value().toString());
             edit->setParent(this);
+            if (field->passwordLimit) {
+                edit->setEchoMode(qtui::TLineEdit::Password);
+                edit->setMaxLength(field->passwordLimit);
+            }
             edit->setPlaceholderText(field->placeholder);
             connect(edit, &qtui::TLineEdit::textEdited, field, &FormField::setValue);
             connect(field, &FormField::valueChanged, edit, [edit](const QVariant &value) {

@@ -16,6 +16,7 @@
  *
  * This file is part of the gazelle-installer.
 \***************************************************************************/
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QList>
 #include "mprocess.h"
@@ -25,10 +26,15 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-Crypto::Crypto(MProcess &mproc, Ui::MeInstall &ui, QObject *parent)
-    : QObject(parent), proc(mproc), gui(ui), pass(ui.textCryptoPass, ui.textCryptoPass2, 1, this)
+Crypto::Crypto(MProcess &mproc, QObject *parent)
+    : QObject(parent), proc(mproc),
+      pass(u"Pass"_s, QCoreApplication::translate("MeInstall", "Encryption password:"),
+          QCoreApplication::translate("MeInstall", "Confirm password:"), 1, 512),
+      page{QCoreApplication::translate("MeInstall", "Encryption options"), {&pass.password, &pass.repeat}}
 {
-    connect(&pass, &PassEdit::validationChanged, gui.pushNext, &QPushButton::setEnabled);
+    page.passwords = {&pass};
+    page.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Encryption") + "</b><br/>"_L1
+        + QCoreApplication::translate("MInstall", "You have chosen to encrypt at least one volume, and more information is required before continuing.") + "</p>"_L1;
 
     QFileInfo cryptsetup(u"/usr/bin/cryptsetup"_s);
     if (!cryptsetup.isExecutable()) {
@@ -43,25 +49,15 @@ Crypto::Crypto(MProcess &mproc, Ui::MeInstall &ui, QObject *parent)
 
 bool Crypto::manageConfig(MSettings &config) noexcept
 {
-    config.setSection(u"Encryption"_s, gui.pageEncryption);
-    if(!config.isSave()) {
-        const QString &epass = config.getString(u"Pass"_s);
-        gui.textCryptoPass->setText(epass);
-        gui.textCryptoPass2->setText(epass);
-    }
-    config.addFilter(u"Pass"_s);
+    config.setSection(u"Encryption"_s, nullptr);
+    page.manageConfig(config);
     return true;
-}
-
-bool Crypto::valid() const noexcept
-{
-    return pass.valid();
 }
 
 void Crypto::formatAll(const PartMan &partman)
 {
     MProcess::Section sect(proc, QT_TR_NOOP("Failed to format LUKS container."));
-    const QByteArray &encPass = gui.textCryptoPass->text().toUtf8();
+    const QByteArray &encPass = pass.password.value().toString().toUtf8();
     for (PartMan::Iterator it(partman); PartMan::Device *part = *it; it.next()) {
         if (!part->encrypt || !part->willFormat()) continue;
         proc.status(tr("Creating encrypted volume: %1").arg(part->name));

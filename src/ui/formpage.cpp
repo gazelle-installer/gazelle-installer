@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include <algorithm>
 #include <utility>
 #include "formpage.h"
@@ -20,6 +21,42 @@ FormField::FormField(const QString &key, const QString &label, QList<FormChoice>
 {
 }
 
+PasswordFields::PasswordFields(const QString &key, const QString &label, const QString &repeatLabel, int minimum, int limit)
+    : password(key, label, QString()), repeat({}, repeatLabel, QString()), minimum(minimum)
+{
+    password.passwordLimit = repeat.passwordLimit = limit;
+    QObject::connect(&password, &FormField::valueChanged, &repeat, [this] { repeat.setValue(QString()); });
+}
+
+FormError PasswordFields::error() const
+{
+    if (!password.enabled) return {};
+    if (password.value().toString().size() < minimum || password.value() != repeat.value()) {
+        return {password.value().toString().size() < minimum ? &password : &repeat,
+            QCoreApplication::translate("MInstall", "Passwords must match and not be empty."), {}};
+    }
+    return {};
+}
+
+void PasswordFields::load(MSettings &config)
+{
+    config.addFilter(password.key);
+    if (config.isSave()) return;
+    password.setValue(config.getString(password.key));
+    repeat.setValue(password.value());
+}
+
+FormError FormPage::inputError() const
+{
+    if (auto *field = missingChoice()) {
+        return {field, QCoreApplication::translate("MInstall", "Please select an option to continue."), {}};
+    }
+    for (const auto *pair : passwords) {
+        if (auto error = pair->error(); error.field) return error;
+    }
+    return {};
+}
+
 const FormField *FormPage::missingChoice() const
 {
     for (const FormField *field : fields) {
@@ -32,8 +69,9 @@ void FormField::setValue(const QVariant &value)
 {
     Q_ASSERT(value.metaType() == current.metaType());
     setConfigError(false);
-    if (value != current) {
-        current = value;
+    const QVariant bounded = passwordLimit ? QVariant(value.toString().left(passwordLimit)) : value;
+    if (bounded != current) {
+        current = bounded;
         emit valueChanged(current);
     }
 }
@@ -47,7 +85,9 @@ void FormField::setConfigError(bool invalid)
 
 void FormPage::manageConfig(MSettings &config) const
 {
+    for (auto *pair : passwords) pair->load(config);
     for (FormField *field : fields) {
+        if (field->passwordLimit) continue;
         if (!field->choices.isEmpty()) {
             const QString selected = field->value().toString();
             if (config.isSave()) {
