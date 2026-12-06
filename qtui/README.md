@@ -275,7 +275,7 @@ Run the test harness to see individual widgets:
 Or run the interactive test script:
 
 ```bash
-./tests/run-tests.sh
+./qtui/tests/run-tests.sh
 ```
 
 ## Interaction
