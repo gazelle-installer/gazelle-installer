@@ -81,6 +81,7 @@
 	"testPresets": [
 		{
 			"name": "default",
+			"configuration": "Release",
 			"configurePreset": "default",
 			"output": {"outputOnFailure": true},
 			"execution": {"noTestsAction": "error", "stopOnFailure": true}

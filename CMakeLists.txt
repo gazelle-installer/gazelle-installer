@@ -31,8 +31,9 @@ set(CMAKE_CXX_STANDARD 23)
 
 qt_standard_project_setup()
 
-qt_add_executable(minstall
-	app.cpp
+qt_wrap_ui(wizard_ui meinstall.ui)
+add_library(installer-wizard OBJECT
+    meinstall.ui ${wizard_ui}
 	autopart.cpp autopart.h
 	base.cpp base.h
 	bootman.cpp bootman.h
@@ -55,14 +56,13 @@ qt_add_executable(minstall
 	throbber.h throbber.cpp
 	images.qrc
 )
-qt_add_ui(minstall SOURCES
-	meinstall.ui
-)
+qt_add_executable(minstall app.cpp)
+target_link_libraries(minstall PRIVATE installer-wizard)
 #target_sources(minstall PRIVATE FILE_SET CXX_MODULES FILES
 #	TODO: add files that are C++20 modules.
 #)
 
-target_link_libraries(minstall PRIVATE
+target_link_libraries(installer-wizard PUBLIC
 	Qt::Core
 	Qt::Gui
 	Qt::Widgets
@@ -73,10 +73,11 @@ target_link_libraries(minstall PRIVATE
 )
 
 if(USE_ZXCVBN)
-	target_link_libraries(minstall PRIVATE zxcvbn)
-	target_compile_definitions(minstall PRIVATE WITH_ZXCVBN)
+	target_link_libraries(installer-wizard PUBLIC zxcvbn)
+	target_compile_definitions(installer-wizard PRIVATE WITH_ZXCVBN)
 endif()
 
+build_compilation_setup(installer-wizard)
 build_compilation_setup(minstall)
 if(GAZELLE_VERSION_TAG STREQUAL "")
 	build_version_definition(minstall VERSION
@@ -90,10 +91,27 @@ else()
 endif()
 build_translation_files(minstall translations)
 
-target_compile_definitions(minstall PRIVATE
+target_compile_definitions(installer-wizard PUBLIC
 	QT_DISABLE_DEPRECATED_UP_TO=0x060800
 	CODEBASE_VERSION="${PROJECT_VERSION}"
 )
+
+set_target_properties(installer-wizard minstall PROPERTIES AUTOUIC OFF)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test-wizard tests/wizard.cpp)
+    set_target_properties(test-wizard PROPERTIES AUTOUIC OFF)
+    target_link_libraries(test-wizard PRIVATE installer-wizard)
+    build_compilation_setup(test-wizard)
+    foreach(frontend IN ITEMS qt tui)
+        foreach(mode IN ITEMS regular oem oobe)
+            add_test(NAME wizard-${frontend}-${mode} COMMAND test-wizard ${frontend} ${mode})
+            set_tests_properties(wizard-${frontend}-${mode} PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;TZ=Etc/UTC" TIMEOUT 20)
+        endforeach()
+    endforeach()
+endif()
 
 include(GNUInstallDirs)
 install(TARGETS minstall

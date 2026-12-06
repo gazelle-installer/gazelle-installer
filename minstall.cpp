@@ -149,7 +149,7 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
 
     //automount disalbe
     autoMountEnabled = true; // disable auto mount by force
-    setupAutoMount(false);
+    if (!pretend) setupAutoMount(false);
 
 
     // Auto-start in both GUI and TUI mode

@@ -68,7 +68,8 @@ same partition checks and display the resulting plan on Confirmation.
 
 Preview a page with `minstall --pretend --test-page network`. Add `--tui`
 for the terminal interface. Use disposable storage for end-to-end installation
-tests.
+tests. Run `ctest --preset default` after building to check page registration
+and Next/Back navigation in Qt and TUI.
 
 ### Master branch
 The master branch is for the newest installer. Code in this branch is in a working state, and is for the latest stable MX Linux and antiX Linux release.\
