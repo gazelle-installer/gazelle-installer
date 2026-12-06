@@ -84,6 +84,7 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     helpBackdrop = appConf.getString(u"HelpBackdrop"_s, u"/usr/share/gazelle-installer-data/backdrop-textbox.png"_s);
     appConf.setSection();
     gui.setupUi(this);
+    gui.splitter->setSizes({200, 600});
     gui.listLog->addItem(u"Version "_s + qApp->applicationVersion());
     proc.setupUI(gui.listLog, gui.progInstall);
     if (ui::Context::isTUI()) {
