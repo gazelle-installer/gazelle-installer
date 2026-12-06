@@ -9,6 +9,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include "qtform.h"
+#include "msettings.h"
 
 namespace ui {
 
@@ -82,6 +83,11 @@ void QtForm::addChoices(FormField *field, QFormLayout *rows)
         buttons->addButton(radio, i);
         radio->setChecked(field->value().toString() == choice.value);
         radio->setEnabled(field->enabled);
+        auto highlight = [radio](bool invalid) {
+            radio->setStyleSheet(invalid ? MSettings::badWidgetStyle() : QString());
+        };
+        highlight(field->hasConfigError());
+        connect(field, &FormField::configErrorChanged, radio, highlight);
         rows->addRow(radio);
         if (i == 0) editors.insert(field, radio);
     }

@@ -116,6 +116,7 @@ public:
     void setGroupWidget(class QWidget *widget) noexcept;
     void setSection(const QString &name, class QWidget *widget) noexcept;
     void markBadWidget(class QWidget *widget) noexcept;
+    static QString badWidgetStyle() noexcept;
     static bool isBadWidget(class QWidget *widget) noexcept;
     void manageComboBox(const QString &key, class QComboBox *combo, const bool useData) noexcept;
     void manageCheckBox(const QString &key, class QCheckBox *checkbox) noexcept;

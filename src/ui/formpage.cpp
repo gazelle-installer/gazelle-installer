@@ -31,10 +31,18 @@ const FormField *FormPage::missingChoice() const
 void FormField::setValue(const QVariant &value)
 {
     Q_ASSERT(value.metaType() == current.metaType());
+    setConfigError(false);
     if (value != current) {
         current = value;
         emit valueChanged(current);
     }
+}
+
+void FormField::setConfigError(bool invalid)
+{
+    if (configError == invalid) return;
+    configError = invalid;
+    emit configErrorChanged(invalid);
 }
 
 void FormPage::manageConfig(MSettings &config) const
@@ -51,6 +59,7 @@ void FormPage::manageConfig(MSettings &config) const
                 });
                 if (match == field->choices.cend()) {
                     field->setValue(QString());
+                    field->setConfigError(true);
                     config.markBadWidget(nullptr);
                 } else {
                     field->setValue(match->value);

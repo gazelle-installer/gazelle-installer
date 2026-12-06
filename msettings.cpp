@@ -527,13 +527,16 @@ void MSettings::setSection(const QString &name, QWidget *widget) noexcept
     setGroupWidget(widget);
 }
 
+QString MSettings::badWidgetStyle() noexcept
+{
+    return u"QWidget { background: maroon; border: 2px inset red; }\n"
+          "QPushButton:!pressed { border-style: outset; }\n"
+          "QRadioButton { border-style: dotted; }"_s;
+}
+
 void MSettings::markBadWidget(QWidget *widget) noexcept
 {
-    if (widget) {
-        widget->setStyleSheet(u"QWidget { background: maroon; border: 2px inset red; }\n"
-          "QPushButton:!pressed { border-style: outset; }\n"
-          "QRadioButton { border-style: dotted; }"_s);
-    }
+    if (widget) widget->setStyleSheet(badWidgetStyle());
     if (wgroup) wgroup->setProperty("BAD", true);
     good = false;
 }

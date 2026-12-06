@@ -1460,6 +1460,25 @@ void MInstall::pageDisplayed(int next) noexcept
         }
         break;
 
+    case Step::TIPS:
+        gui.textHelp->setText("<p><b>"_L1 + tr("Installation in Progress") + "</b><br/>"_L1
+            + tr("%1 is installing. For a fresh install, this will probably take 3-20 minutes, depending on the speed of your system and the size of any partitions you are reformatting.").arg(PROJECTNAME)
+            + "</p><p>"_L1
+            + tr("If you click the Abort button, the installation will be stopped as soon as possible.")
+            + "</p><p>"_L1
+            + "<b>"_L1 + tr("Change settings while you wait") + "</b><br/>"_L1
+            + tr("While %1 is being installed, you can click on the <b>Next</b> or <b>Back</b> buttons to enter other information required for the installation.").arg(PROJECTNAME)
+            + "</p><p>"_L1
+            + tr("Complete these steps at your own pace. The installer will wait for your input if necessary.")
+            + "</p>"_L1);
+        if (ui::Context::isGUI() && gui.checkExitReboot->isHidden()) {
+            gui.checkExitReboot->setText(tr("Automatically restart when the installation is done"));
+            gui.boxTips->layout()->addWidget(gui.checkExitReboot);
+            gui.checkExitReboot->show();
+        }
+        enableNext = false;
+        break;
+
     case Step::END:
         gui.pushClose->setEnabled(false);
         gui.textHelp->setText("<p><b>"_L1 + tr("Congratulations!") + "</b><br/>"_L1

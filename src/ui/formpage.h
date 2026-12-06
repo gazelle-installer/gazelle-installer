@@ -32,12 +32,16 @@ public:
     bool isCheckBox() const { return current.metaType().id() == QMetaType::Bool; }
     const QVariant &value() const { return current; }
     void setValue(const QVariant &value);
+    bool hasConfigError() const { return configError; }
+    void setConfigError(bool invalid);
 
 signals:
     void valueChanged(const QVariant &value);
+    void configErrorChanged(bool invalid);
 
 private:
     QVariant current;
+    bool configError = false;
 };
 
 struct FormPage {
