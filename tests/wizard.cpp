@@ -3,6 +3,7 @@
 #include <QComboBox>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGroupBox>
 #include <QStackedWidget>
@@ -812,7 +813,7 @@ static void sendTerminalKey(int fd, char key)
     if (write(fd, &key, 1) != 1) qFatal("Could not send terminal input");
 }
 
-static void checkSplitCharacter(int fd)
+static void checkTerminalDecoding(int fd)
 {
     const QByteArray bytes = QStringLiteral("𠀀").toUtf8();
     for (int i = 0; i < bytes.size(); ++i) {
@@ -821,6 +822,22 @@ static void checkSplitCharacter(int fd)
         if (i + 1 == bytes.size() ? qtui::keyText(key) != u"𠀀" : key != ERR)
             qFatal("Lost a character split across nonblocking reads");
     }
+
+    auto readBytes = [fd](const QByteArray &input, int timeoutMs = 0) {
+        if (write(fd, input.constData(), input.size()) != input.size()) qFatal("Could not send terminal bytes");
+        return qtui::readModalKey(stdscr, timeoutMs);
+    };
+    if (readBytes(QByteArray::fromHex("ff41")) != 'A')
+        qFatal("An invalid byte swallowed the following ASCII key");
+    if (qtui::keyText(readBytes(QByteArray::fromHex("c3c3a9"))) != u"é")
+        qFatal("An invalid prefix swallowed the start of the next character");
+    if (readBytes(QByteArray::fromHex("c341")) != 'A')
+        qFatal("An incomplete prefix swallowed the following ASCII key");
+    QElapsedTimer elapsed;
+    elapsed.start();
+    if (readBytes(QByteArray::fromHex("ff"), 20) != ERR || elapsed.elapsed() > 250)
+        qFatal("A lone invalid byte did not time out promptly");
+    if (readBytes("A") != 'A') qFatal("An invalid byte survived a timed read");
 }
 
 static void checkTerminalNavigation(MInstall &window, TuiShell &shell, int fd)
@@ -1018,7 +1035,7 @@ int main(int argc, char **argv)
         ui::Context::forceTUI();
         if (mode == "regular") {
             checkTuiTreeTable();
-            checkSplitCharacter(keys[1]);
+            checkTerminalDecoding(keys[1]);
             checkTerminalNumberLayout();
             checkTerminalMessages(terminal);
         }

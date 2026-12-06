@@ -67,9 +67,7 @@ bool terminalClosePending()
 
 int readKey(WINDOW *window)
 {
-    // wget_wch discards a partial multibyte character on timeout. Look ahead
-    // for a complete character, putting an unfinished prefix back for the next
-    // read. Preserve the caller's timeout even if bytes arrive separately.
+    // Decode one byte at a time so an invalid prefix cannot swallow the next key.
     const int delay = wgetdelay(window);
     const QDeadlineTimer deadline(delay, Qt::PreciseTimer);
     int byte = wgetch(window);
@@ -77,23 +75,32 @@ int readKey(WINDOW *window)
     unsigned char prefix[MB_LEN_MAX];
     int count = 0;
     std::mbstate_t state{};
-    while (byte >= 128 && byte <= UCHAR_MAX && count < MB_LEN_MAX) {
+    while (byte >= 128 && byte <= UCHAR_MAX) {
         const char current = char(byte);
-        prefix[count++] = byte;
-        if (std::mbrlen(&current, 1, &state) != size_t(-2)) break;
+        wchar_t character;
+        const auto length = std::mbrtowc(&character, &current, 1, &state);
+        if (length <= 1) { // A complete character from this single-byte feed.
+            byte = character < 128 ? int(character) : textTag | int(character);
+            break;
+        }
+        if (length == size_t(-2) && count < MB_LEN_MAX) {
+            prefix[count++] = byte;
+        } else {
+            state = {};
+            if (count > 0) {
+                count = 0;
+                continue; // An invalid continuation may itself start the next character.
+            }
+        }
         wtimeout(window, deadline.remainingTime());
         byte = wgetch(window);
+        if (byte == ERR || byte > UCHAR_MAX) {
+            // A timeout or curses key interrupted a still-incomplete character.
+            while (count > 0) ungetch(prefix[--count]);
+        }
     }
     wtimeout(window, delay);
-    if (byte >= 0 && byte < 128) return byte; // ASCII after an invalid prefix.
-    while (count > 0) ungetch(prefix[--count]);
-    if (byte == ERR || byte > UCHAR_MAX) return byte;
-
-    wint_t key;
-    const int status = wget_wch(window, &key);
-    if (status == ERR) return ERR;
-    if (status == KEY_CODE_YES || key < 128) return int(key);
-    return textTag | int(key);
+    return byte;
 }
 
 bool isTextKey(int key)
@@ -113,7 +120,7 @@ QString keyText(int key)
 int readModalKey(WINDOW *window, int timeoutMs)
 {
     // Modal readers own stdin and do not run Qt. Check the same close fd even
-    // if the signal was delivered to another thread or arrived before wget_wch.
+    // if the signal was delivered to another thread or arrived before the read.
     int key = ERR;
     wtimeout(window, timeoutMs < 0 ? 100 : timeoutMs);
     do {

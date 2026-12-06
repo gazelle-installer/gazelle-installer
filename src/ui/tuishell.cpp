@@ -16,7 +16,7 @@
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
-// SIGWINCH wakes a blocking wget_wch, but does not make stdin readable. Preserve
+// SIGWINCH wakes a blocking curses read, but does not make stdin readable. Preserve
 // ncurses' handler (also used by modal dialogs) and wake the Qt dispatcher.
 volatile sig_atomic_t resizeFd = -1;
 struct sigaction cursesResizeHandler;
@@ -240,7 +240,7 @@ int TuiShell::run()
     connect(&resize, &QSocketNotifier::activated, this, [this, wakeup] {
         uint64_t count;
         if (read(wakeup, &count, sizeof(count)) > 0 && !modal && !exitRequested)
-            readTimer.start(0); // wget_wch delivers KEY_RESIZE even without keyboard input.
+            readTimer.start(0); // ncurses delivers KEY_RESIZE even without keyboard input.
     });
 
     QSocketNotifier notifier(STDIN_FILENO, QSocketNotifier::Read);
