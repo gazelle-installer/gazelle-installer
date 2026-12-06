@@ -33,6 +33,7 @@
 #include "ui/context.h"
 #include "ui/itemeditor.h"
 #include "ui/qtform.h"
+#include "ui/tuiform.h"
 #include "ui/tuishell.h"
 #include "qtui/displaytext.h"
 #include "qtui/tmessagebox.h"
@@ -683,6 +684,42 @@ static void checkTranslatedTerminal(MInstall &window, TuiShell &shell)
     shell.renderCurrentPage();
 }
 
+static void checkTerminalNumberLayout()
+{
+    auto size = ui::FormField::number("Size", "Maximum size of the swap file", 2, -8, 8, " MB");
+    auto name = ui::FormField::text("Name", "Name");
+    ui::FormPage page{{}, {&size, &name}};
+    ui::TuiForm form(page, nullptr);
+    writeFixture("bad-size.conf", "Size=99\n");
+    MSettings config("bad-size.conf", false);
+    page.manageConfig(config);
+
+    const int originalCols = COLS;
+    if (resize_term(LINES, 60) == ERR) qFatal("Could not narrow the test terminal");
+    auto draw = [&] { erase(); form.render(LINES - 3); };
+    draw();
+    if ((mvinch(4, 0) & A_CHARTEXT) != '!' || (mvinch(6, 0) & A_CHARTEXT) == '!')
+        qFatal("The invalid config field was not marked distinctly");
+    char endOfEdit[5]{};
+    mvinnstr(4, COLS - 5, endOfEdit, 4);
+    if (QByteArray(endOfEdit) != "] MB") qFatal("The narrow number editor lost its suffix");
+
+    form.handleKey('\t');
+    draw();
+    form.handleMouse(4, COLS - 3); // Clicking the suffix must leave focus on Name.
+    form.handleKey('a');
+    if (name.value().toString() != "a") qFatal("The suffix captured an editor click");
+    form.handleMouse(4, COLS - 6); // Last cell inside the brackets.
+    draw();
+    form.handleKey(KEY_BACKSPACE);
+    form.handleKey('-');
+    form.handleKey('5');
+    draw();
+    if (size.value().toInt() != -5 || (mvinch(4, 0) & A_CHARTEXT) == '!')
+        qFatal("Correcting the signed number did not clear its config marker");
+    if (resize_term(LINES, originalCols) == ERR) qFatal("Could not restore the test terminal");
+}
+
 static void checkPendingSwapSize(MInstall &window)
 {
     auto &terminal = dynamic_cast<TuiShell &>(window.frontend());
@@ -696,6 +733,10 @@ static void checkPendingSwapSize(MInstall &window)
     if (unget_wch(L'Ă') == ERR) qFatal("Could not queue non-numeric text");
     terminal.handleInput(qtui::readKey(stdscr));
     if (size->inputInvalid()) qFatal("Number field accepted a non-ASCII character");
+    for (int key : {'a', '.', '-'}) {
+        terminal.handleInput(key);
+        if (size->inputInvalid()) qFatal("Positive number field accepted '%c'", key);
+    }
     terminal.handleInput(KEY_BACKSPACE);
     terminal.handleInput('9');
     if (window.canGoNext() || !size->inputInvalid() || size->value().toInt() != 2)
@@ -929,6 +970,7 @@ int main(int argc, char **argv)
         if (mode == "regular") {
             checkTuiTreeTable();
             checkSplitCharacter(keys[1]);
+            checkTerminalNumberLayout();
         }
     }
 

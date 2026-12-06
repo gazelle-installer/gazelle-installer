@@ -160,15 +160,19 @@ void TuiForm::render(int lastRow)
         }
         row.visible = y >= firstRow && y <= lastRow;
         if (!row.visible) continue;
+        if (row.field->hasConfigError()) mvaddch(y, 0, '!' | A_BOLD);
         if (!row.enabled()) attron(A_DIM);
         if (row.edit) {
             mvaddstr(y, 2, qtui::displayLeft(row.field->label, column - 3).toUtf8().constData());
             row.edit->setPosition(y, column);
-            row.edit->setWidth(qBound(1, COLS - column - 3, 30));
+            const int available = COLS - column - 3; // Leave room for both brackets and the right margin.
+            const auto &suffix = row.field->suffix;
+            const int width = qBound(1, available - qtui::displayWidth(suffix), 30);
+            row.edit->setWidth(width);
             row.edit->setFocus(i == focused);
             row.edit->render();
-            if (row.field->kind == FormField::Kind::Number && !row.field->suffix.isEmpty() && column + 32 < COLS)
-                mvaddstr(y, column + 32, qtui::displayLeft(row.field->suffix, COLS - column - 33).toUtf8().constData());
+            if (!suffix.isEmpty() && available > width)
+                mvaddstr(y, column + width + 2, qtui::displayLeft(suffix, available - width).toUtf8().constData());
         } else if (row.combo) {
             mvaddstr(y, 2, qtui::displayLeft(row.field->label, column - 3).toUtf8().constData());
             row.combo->setPosition(y, column);
@@ -308,7 +312,12 @@ void TuiForm::handleKey(int key)
     else if (key == KEY_BTAB || key == KEY_UP) moveFocus(-1);
     else if (editingText()) {
         const Row &row = rows[focused];
-        if (row.field->kind != FormField::Kind::Number || !qtui::isTextKey(key)) row.edit->handleKey(key);
+        if (row.field->kind == FormField::Kind::Number) {
+            const bool textKey = (key >= ' ' && key < 127) || qtui::isTextKey(key);
+            const bool digit = key >= '0' && key <= '9';
+            if (textKey && !digit && !(key == '-' && row.field->minimum < 0)) return;
+        }
+        row.edit->handleKey(key);
     }
     else if (focused >= 0 && rows[focused].radio) rows[focused].radio->handleKey(key);
     else if (focused >= 0 && rows[focused].check) rows[focused].check->handleKey(key);
