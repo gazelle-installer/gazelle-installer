@@ -24,6 +24,7 @@
 #include <QStringList>
 #include "ui_meinstall.h"
 #include "partman.h"
+#include "ui/formpage.h"
 
 class Replacer : public QObject
 {
@@ -34,16 +35,15 @@ public:
     ~Replacer();
     void scan(bool full, bool allowUnlock = false) noexcept;
     void clean() noexcept;
-    bool validate() const noexcept;
-    // TUI accessors
-    size_t installationCount() const noexcept { return bases.size(); }
-    QString installationRelease(size_t index) const noexcept;
-    void setSelectedInstallation(int row) noexcept;
+    const ui::FormPage &replacePage() const { return page; }
+    void enterPage();
     bool preparePartMan() noexcept;
     class PartMan::Device *resolveDevSource(const QString &source) const noexcept;
     bool openEncrypted(class RootBase &base) noexcept;
     void closeEncrypted(class RootBase &base) noexcept;
 private:
+    ui::FormField installation, scanAction;
+    ui::FormPage page;
     std::vector<RootBase> bases;
     class MProcess &proc;
     class PartMan *partman;
@@ -53,8 +53,6 @@ private:
     QByteArray cryptoPass;
     bool saveInstallInfo(const QString &scratchpath, class PartMan::Device *device) noexcept;
     bool promptPass() noexcept;
-    // Slots
-    void pushReplaceScan_clicked(bool) noexcept;
 };
 
 class Replacer::RootBase
@@ -84,7 +82,7 @@ public:
     };
     std::vector<struct MountEntry> mounts;
     std::vector<struct CryptEntry> crypts;
-    QString release;
+    QString deviceLabel, release;
     bool homeSeparate = false;
     bool ok = false;
     RootBase(const QString &scratchpath) noexcept;

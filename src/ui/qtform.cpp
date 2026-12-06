@@ -56,7 +56,7 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
         connect(page.document, &FormField::valueChanged, text, display);
         rows->addRow(text);
         editors.insert(page.document, text);
-    } else {
+    } else if (!page.tree) {
         layout->addStretch();
     }
     if (introduction) {
@@ -64,6 +64,14 @@ QtForm::QtForm(const FormPage &page, QWidget *parent)
         introLabel->setTextFormat(Qt::PlainText);
         introLabel->setWordWrap(true);
         rows->addRow(introLabel);
+    }
+    if (page.tree) {
+        auto *view = new QTreeView(group);
+        view->setModel(page.tree);
+        view->setHeaderHidden(true);
+        view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        connect(page.tree, &QAbstractItemModel::rowsInserted, view, [view] { view->expandAll(); });
+        rows->addRow(view);
     }
     for (FormField *field : page.fields) {
         if (!field->visible) continue;

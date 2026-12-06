@@ -1,3 +1,4 @@
+#include <QAbstractItemModel>
 #include <QCoreApplication>
 #include <QTextDocument>
 #include "qtui/tcheckbox.h"
@@ -12,7 +13,7 @@
 namespace ui {
 
 TuiForm::TuiForm(const FormPage &page, QObject *parent)
-    : QObject(parent), title(page.title), emptyMessage(page.emptyMessage), introduction(page.introduction), terminalHint(page.terminalHint)
+    : QObject(parent), title(page.title), emptyMessage(page.emptyMessage), introduction(page.introduction), tree(page.tree), terminalHint(page.terminalHint)
 {
     if (page.document) {
         auto display = [this, format = page.documentFormat](const QVariant &value) {
@@ -102,7 +103,18 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
 void TuiForm::render()
 {
     mvaddstr(2, 2, title.toUtf8().constData());
-    if (introduction) mvaddstr(3, 2, introduction().left(qMax(0, COLS - 3)).toUtf8().constData());
+    if (tree) {
+        QStringList actions{introduction ? introduction() : QString(), QString()};
+        auto appendChildren = [&](auto &self, const QModelIndex &parent, int depth) -> void {
+            for (int i = 0; i < tree->rowCount(parent); ++i) {
+                const auto index = tree->index(i, 0, parent);
+                actions.append(QString(depth * 2, ' ') + index.data().toString());
+                self(self, index, depth + 1);
+            }
+        };
+        appendChildren(appendChildren, {}, 0);
+        documentText = actions.join('\n');
+    } else if (introduction) mvaddstr(3, 2, introduction().left(qMax(0, COLS - 3)).toUtf8().constData());
     if (focused >= 0 && !rows[focused].enabled()) moveFocus(1);
     int labelWidth = 0;
     for (const Row &row : rows) {
@@ -227,6 +239,7 @@ FormError TuiForm::inputError() const
 void TuiForm::leave()
 {
     clearError();
+    documentOffset = 0;
     if (popupOpen()) rows[focused].combo->hidePopup();
     for (const Row &row : rows) {
         if (row.edit && row.field->isNumber()) row.edit->setText(row.field->value().toString());

@@ -192,15 +192,14 @@ bool AutoPart::validate(bool automatic, const QString &project) const noexcept
                 tr("The system and home drives cannot be the same for this type of installation."));
             return false;
         }
-        QTreeWidgetItem *twroot = new QTreeWidgetItem(gui.treeConfirm);
-        twroot->setText(0, tr("Format and use drives entirely for %1").arg(project));
-        QTreeWidgetItem *twit = new QTreeWidgetItem(twroot);
-        twit->setText(0, tr("System drive: %1").arg(drvsystem->friendlyName()));
-        twit = new QTreeWidgetItem(twroot);
-        twit->setText(0, tr("Home drive: %1").arg(drvhome->friendlyName()));
+        partman->plan.clear();
+        auto *root = new QStandardItem(tr("Format and use drives entirely for %1").arg(project));
+        partman->plan.appendRow(root);
+        root->appendRow(new QStandardItem(tr("System drive: %1").arg(drvsystem->friendlyName())));
+        root->appendRow(new QStandardItem(tr("Home drive: %1").arg(drvhome->friendlyName())));
     } else {
-        QTreeWidgetItem *twit = new QTreeWidgetItem(gui.treeConfirm);
-        twit->setText(0, tr("Format and use the entire drive for %1: %2").arg(project, drvsystem->friendlyName()));
+        partman->plan.clear();
+        partman->plan.appendRow(new QStandardItem(tr("Format and use the entire drive for %1: %2").arg(project, drvsystem->friendlyName())));
     }
     return true;
 }

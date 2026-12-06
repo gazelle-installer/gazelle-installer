@@ -61,6 +61,17 @@ PartMan::PartMan(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, Crypto &cman,
     const MIni &appConf, const QCommandLineParser &appArgs, QObject *parent)
     : QAbstractItemModel(parent), proc(mproc), core(mcore), gui(ui), crypto(cman)
 {
+    confirmation.title = QCoreApplication::translate("MeInstall", "Installation Confirmation");
+    confirmation.nextLabel = QCoreApplication::translate("MInstall", "Start");
+    confirmation.tree = &plan;
+    const QString project = appConf.getString(u"Name"_s);
+    confirmation.introduction = [project] {
+        return QCoreApplication::translate("MInstall", "The %1 installer will now perform the requested actions.").arg(project)
+            + ' ' + QCoreApplication::translate("MInstall", "These actions cannot be undone. Do you want to continue?");
+    };
+    confirmation.terminalHint = tr("PgUp/PgDn: review actions | ENTER: start installation");
+    confirmation.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Final Review and Confirmation") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "Please review this list carefully. This is the last opportunity to check, review and confirm the actions of the installation process before proceeding.") + "</p>"_L1;
     root = new Device(*this);
     const QString &projShort = appConf.getString(u"ShortName"_s);
     volSpecs[u"BIOS-GRUB"_s] = {u"BIOS GRUB"_s};
@@ -865,7 +876,7 @@ void PartMan::partMenuLock(Device *volume)
     }
 }
 
-bool PartMan::validate(bool automatic, QTreeWidgetItem *confroot) const noexcept
+bool PartMan::validate(bool automatic, const QString &replacement) noexcept
 {
     auto showError = [&](const QString &text) -> bool {
         if (ui::Context::isGUI()) {
@@ -878,7 +889,7 @@ bool PartMan::validate(bool automatic, QTreeWidgetItem *confroot) const noexcept
         }
         return false;
     };
-    if (!confroot) confroot = gui.treeConfirm->invisibleRootItem();
+    plan.clear();
     std::map<QString, Device *> mounts;
     // Partition use and other validation
     Device *rootdev = nullptr;
@@ -949,15 +960,21 @@ bool PartMan::validate(bool automatic, QTreeWidgetItem *confroot) const noexcept
         }
     }
 
+    QStandardItem *parent = plan.invisibleRootItem();
+    if (!replacement.isEmpty()) {
+        auto *item = new QStandardItem(replacement);
+        parent->appendRow(item);
+        parent = item;
+    }
     // Confirmation page action list
     for (const Device *drive : std::as_const(root->children)) {
-        QTreeWidgetItem *twdrive = new QTreeWidgetItem(confroot);
+        auto *twdrive = new QStandardItem;
         if (drive->type == Device::VIRTUAL_DEVICES) {
-            twdrive->setText(0, tr("Virtual Devices"));
+            twdrive->setText(tr("Virtual Devices"));
         } else if (drive->flags.oldLayout) {
-            twdrive->setText(0, tr("Re-use partition table on %1").arg(drive->friendlyName()));
+            twdrive->setText(tr("Re-use partition table on %1").arg(drive->friendlyName()));
         } else {
-            twdrive->setText(0, tr("Prepare %1 partition table on %2").arg(drive->format, drive->friendlyName()));
+            twdrive->setText(tr("Prepare %1 partition table on %2").arg(drive->format, drive->friendlyName()));
         }
 
         for (const Device *part : std::as_const(drive->children)) {
@@ -977,12 +994,13 @@ bool PartMan::validate(bool automatic, QTreeWidgetItem *confroot) const noexcept
                 else actmsg = tr("Create %1, format to use for %2");
             }
             // QString::arg() emits warnings if a marker is not in the string.
-            QTreeWidgetItem *twpart = new QTreeWidgetItem(twdrive);
-            twpart->setText(0, actmsg.replace("%1"_L1, part->shownDevice()).replace("%2"_L1, part->usefor));
+            auto *twpart = new QStandardItem;
+            twdrive->appendRow(twpart);
+            twpart->setText(actmsg.replace("%1"_L1, part->shownDevice()).replace("%2"_L1, part->usefor));
             if (part->origin) {
-                twpart->setToolTip(0, part->origin->friendlyName());
+                twpart->setToolTip(part->origin->friendlyName());
             } else {
-                twpart->setToolTip(0, part->friendlyName());
+                twpart->setToolTip(part->friendlyName());
             }
 
             for (const Device *subvol : std::as_const(part->children)) {
@@ -1002,11 +1020,13 @@ bool PartMan::validate(bool automatic, QTreeWidgetItem *confroot) const noexcept
                     }
                 }
                 // QString::arg() emits warnings if a marker is not in the string.
-                QTreeWidgetItem *twsubvol = new QTreeWidgetItem(twpart);
-                twsubvol->setText(0, actmsg.replace("%1"_L1, subvol->label).replace("%2"_L1, subvol->usefor));
+                auto *twsubvol = new QStandardItem;
+                twpart->appendRow(twsubvol);
+                twsubvol->setText(actmsg.replace("%1"_L1, subvol->label).replace("%2"_L1, subvol->usefor));
             }
         }
-        if (twdrive->childCount() < 1) delete twdrive;
+        if (twdrive->hasChildren()) parent->appendRow(twdrive);
+        else delete twdrive;
     }
     if (!automatic) {
         // Warning messages

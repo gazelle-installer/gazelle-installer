@@ -19,6 +19,8 @@
 #ifndef PARTMAN_H
 #define PARTMAN_H
 
+#include <QStandardItemModel>
+#include "ui/formpage.h"
 #include <map>
 #include <stack>
 #include <vector>
@@ -97,7 +99,9 @@ public:
     void scanSubvolumes(class Device *part, const QString &scratch = QString());
     bool loadConfig(class MSettings &config) noexcept;
     void saveConfig(class MSettings &config) const noexcept;
-    bool validate(bool automatic, QTreeWidgetItem *confroot = nullptr) const noexcept;
+    bool validate(bool automatic, const QString &replacement = {}) noexcept;
+    const ui::FormPage &confirmationPage() const { return confirmation; }
+    QStandardItemModel plan;
     bool checkTargetDrivesOK() const;
     int countPrepSteps() noexcept;
     void prepStorage();
@@ -117,6 +121,7 @@ public:
     static QString joinName(const QString &drive, int partnum) noexcept;
 
 private:
+    ui::FormPage confirmation{};
     friend class Device;
     friend class Iterator;
     class MProcess &proc;

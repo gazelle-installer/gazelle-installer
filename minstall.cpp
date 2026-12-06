@@ -97,7 +97,7 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     proc.setupUI(gui.listLog, gui.progInstall);
     if (ui::Context::isTUI()) {
         proc.setProgressCallback([this]() {
-            if (currentPageIndex == Step::TIPS || (currentPageIndex == Step::CONFIRM && tui_installStarting)) {
+            if (currentPageIndex == Step::TIPS) {
                 ++tui_spinnerTick;
                 renderCurrentPage();
                 refresh();
@@ -152,9 +152,7 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
     // Setup TUI widgets if in TUI mode
     if (ui::Context::isTUI()) {
         setupPageInstallationTUI();
-        setupPageReplaceTUI();
         setupPagePartitionsTUI();
-        setupPageConfirmTUI();
     }
 
     gotoPage(Step::SPLASH);
@@ -499,6 +497,14 @@ void MInstall::setupInstallerPages()
         + "\n\n"_L1 + links.join("\n\n"_L1));
 }
 
+bool MInstall::preserveHome()
+{
+    if (pretend || (base && base->saveHomeBasic())) return true;
+    ui::QMessageBox::critical(this, tr("Error"),
+        tr("The data in /home cannot be preserved because the required information could not be obtained."));
+    return false;
+}
+
 void MInstall::registerPages()
 {
     // Storage modules do not run in OOBE. Reserve their positions for wizard navigation.
@@ -507,6 +513,37 @@ void MInstall::registerPages()
         {Step::SWAP, {
             .page = swapman ? &swapman->swapPage() : &unused,
             .onLeave = [this](int next) -> int { return next > Step::SWAP && oem ? Step::TIPS : next; }
+        }},
+        {Step::REPLACE, {
+            .page = replacer ? &replacer->replacePage() : &unused,
+            .onEnter = [this] { if (replacer) replacer->enterPage(); },
+            .onLeave = [this](int next) -> int {
+                if (next < Step::REPLACE) {
+                    replacer->clean();
+                    return Step::INSTALLATION;
+                }
+                if (!replacer->preparePartMan() || !preserveHome()) return Step::REPLACE;
+                return Step::CONFIRM;
+            }
+        }},
+        {Step::CONFIRM, {
+            .page = partman ? &partman->confirmationPage() : &unused,
+            .onLeave = [this](int next) -> int {
+                if (next < Step::CONFIRM) {
+                    if (gui.radioEntireDrive->isChecked()) return Step::INSTALLATION;
+                    return gui.radioReplace->isChecked() ? Step::REPLACE : Step::PARTITIONS;
+                }
+                if (partman->plan.rowCount() == 0) return Step::CONFIRM;
+                if (gui.radioEntireDrive->isChecked() && !autopart->buildLayout()) {
+                    ui::QMessageBox::critical(this, tr("Error"), tr("Cannot find selected drive."));
+                    return Step::CONFIRM;
+                }
+                if (gui.radioCustomPart->isChecked()) advanced = true;
+                bootman->buildBootLists();
+                swapman->setupDefaults();
+                loadConfig(2);
+                return advanced || ui::Context::isTUI() || bootman->bootPage().inputError().field ? Step::BOOT : Step::SWAP;
+            }
         }},
         {Step::BOOT, {.page = bootman ? &bootman->bootPage() : &unused}},
         {Step::TERMS, {.page = &termsPage, .onLeave = [this](int next) -> int {
@@ -673,9 +710,6 @@ void MInstall::startup()
         //experimental tag
         gui.radioReplace->setText(gui.radioReplace->text() + " (" + tr("Experimental","As In feature is not polished and may not work properly") + ")");
         connect(gui.radioEntireDrive, &QRadioButton::toggled, gui.boxAutoPart, &QGroupBox::setEnabled);
-        gui.labelConfirm->setText(tr("The %1 installer will now perform the requested actions.").arg(PROJECTNAME)
-            + "<br/><img src=':/dialog-warning'/>"_L1 + tr("These actions cannot be undone. Do you want to continue?")
-            + "<img src=':/dialog-warning'/>"_L1);
 
     }
 
@@ -1069,12 +1103,6 @@ int MInstall::showPage(int curr, int next) noexcept
         return form->onLeave ? form->onLeave(next) : next;
     } else if (curr == Step::INSTALLATION && next > curr) {
         if (gui.radioEntireDrive->isChecked()) {
-            if (ui::Context::isTUI() && pretend) {
-                if (gui.checkEncryptAuto->isChecked()) {
-                    return Step::ENCRYPTION;
-                }
-                return Step::CONFIRM;
-            }
             if (!autopart->validate(automatic, PROJECTNAME)) {
                 return curr;
             }
@@ -1084,55 +1112,6 @@ int MInstall::showPage(int curr, int next) noexcept
             return Step::CONFIRM;
         } else if (gui.radioCustomPart->isChecked()) {
             return Step::PARTITIONS;
-        }
-    } else if (curr == Step::REPLACE && next > curr) {
-        if (ui::Context::isGUI()) {
-            gui.boxMain->setCursor(Qt::WaitCursor);
-            if (!replacer || !replacer->validate()) {
-                nextFocus = gui.tableExistInst;
-                gui.boxMain->unsetCursor();
-                return curr;
-            }
-            if (!replacer->preparePartMan()) {
-                gui.boxMain->unsetCursor();
-                return curr;
-            }
-            if (!pretend && !(base && base->saveHomeBasic())) {
-                gui.boxMain->unsetCursor();
-                QMessageBox msgbox(this);
-                msgbox.setIcon(QMessageBox::Critical);
-                msgbox.setText(tr("The data in /home cannot be preserved because"
-                    " the required information could not be obtained."));
-                msgbox.exec();
-                return curr;
-            }
-            gui.boxMain->unsetCursor();
-        } else {
-            if (!replacer || !replacer->validate()) {
-                return curr;
-            }
-            if (!replacer->preparePartMan()) {
-                return curr;
-            }
-            if (!pretend && !(base && base->saveHomeBasic())) {
-                ui::QMessageBox::critical(nullptr,
-                    tr("Error"),
-                    tr("The data in /home cannot be preserved because"
-                        " the required information could not be obtained."));
-                return curr;
-            }
-        }
-        // In TUI mode, validation is skipped for now (pretend mode)
-        return Step::CONFIRM;
-    } else if (curr == Step::REPLACE && next < curr) {
-        if (ui::Context::isGUI()) {
-            gui.boxMain->setCursor(Qt::WaitCursor);
-        }
-        if (replacer) {
-            replacer->clean();
-        }
-        if (ui::Context::isGUI()) {
-            gui.boxMain->unsetCursor();
         }
     } else if (curr == Step::PARTITIONS) {
         if (ui::Context::isTUI()) {
@@ -1159,49 +1138,7 @@ int MInstall::showPage(int curr, int next) noexcept
             return Step::CONFIRM;
         }
         return Step::INSTALLATION;
-    } else if (curr == Step::CONFIRM) {
-        if (ui::Context::isGUI()) {
-            gui.treeConfirm->clear(); // Revisiting a step produces a fresh confirmation list.
-        }
-        if (next > curr) {
-            if (ui::Context::isTUI()) {
-                if (gui.radioEntireDrive->isChecked()) {
-                    if (!autopart->buildLayout()) {
-                        ui::QMessageBox::critical(nullptr,
-                            tr("Error"),
-                            tr("Cannot find selected drive."));
-                        return curr;
-                    }
-                }
-                next = Step::BOOT;
-                if (bootman) bootman->buildBootLists();
-                if (swapman) swapman->setupDefaults();
-                loadConfig(2);
-            } else {
-                if (gui.radioEntireDrive->isChecked()) {
-                    if (!autopart->buildLayout()) {
-                        splashText.setValue(tr("Cannot find selected drive."));
-                        abortEndUI(false);
-                        return Step::SPLASH;
-                    }
-                } else if (!gui.radioReplace->isChecked()) {
-                    advanced = true;
-                }
-                next = (advanced ? Step::BOOT : Step::SWAP);
-                bootman->buildBootLists();
-                swapman->setupDefaults();
-                loadConfig(2);
-            }
-        } else {
-            // Going back from CONFIRM
-            if (gui.radioEntireDrive->isChecked()) {
-                return Step::INSTALLATION;
-            } else if (gui.radioCustomPart->isChecked()) {
-                return Step::PARTITIONS;
-            } else if (gui.radioReplace->isChecked()) {
-                return Step::REPLACE;
-            }
-        }
+
     }
     return next;
 }
@@ -1253,21 +1190,6 @@ void MInstall::pageDisplayed(int next) noexcept
                 " partitions you need.").arg(PROJECTNAME, gui.radioCustomPart->text().remove('&')) + "</p>"_L1
             "<p><b>"_L1 + tr("Replace existing installation") + "</b><br/>"_L1 + tr("Replace existing installation option will attempt to replace an existing installation with the same "
                 "disk configuration as the existing installation.  Home directories are preserved."));
-        break;
-
-    case Step::REPLACE:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Replace existing installation") + "</b><br/>"_L1
-            + tr("If you have an existing installation, you can use this function to replace it with a fresh installation.") + "</p>"_L1
-            "<p>"_L1 + tr("This is particularly useful if you are upgrading from a previous version and want to preserve your data.") + "</p>"_L1
-            "<p><b>"_L1 + tr("Warning") + "</b><br/>"_L1
-            + tr("There is no guarantee of this working successfully. Ensure you have a good working backup of all important data before continuing.") + "</p>"_L1
-            "<p>"_L1 + tr("This feature is designed to replace an installation performed using the regular install method,"
-                " and may fail to replace an installation with a complex layout or storage scheme. Corruption or data loss may occur.") + "<br/>"_L1
-            + tr("To replace an installation with a complex layout or storage scheme, it is recommended to use the custom layout option instead.") + "</p>"_L1);
-
-        if(gui.tableExistInst->rowCount() <= 0) {
-            QTimer::singleShot(0, gui.pushReplaceScan, &QPushButton::click);
-        }
         break;
 
     case Step::PARTITIONS:
@@ -1361,11 +1283,6 @@ void MInstall::pageDisplayed(int next) noexcept
         break;
 
     case Step::CONFIRM: // Confirmation and review.
-        gui.textHelp->setText("<p><b>"_L1 + tr("Final Review and Confirmation") + "</b><br/>"_L1
-            + tr("Please review this list carefully. This is the last opportunity to check, review and confirm the actions of the installation process before proceeding.") + "</p>"_L1);
-
-        gui.treeConfirm->expandAll();
-        gui.treeConfirm->resizeColumnToContents(0);
         if (!automatic) {
             core.sleep(500, true); // Prevent accidentally skipping the confirmation.
         }
@@ -1419,14 +1336,6 @@ void MInstall::gotoPage(int next) noexcept
     // Track current page for TUI rendering
     if (next <= Step::END) currentPageIndex = next;
 
-    if (next != Step::CONFIRM) {
-        // Hide CONFIRM page widgets when leaving
-        if (ui::Context::isTUI()) {
-            if (tui_labelConfirmTitle) tui_labelConfirmTitle->hide();
-            if (tui_labelConfirmInfo) tui_labelConfirmInfo->hide();
-        }
-    }
-
     if (ui::Context::isTUI() && next <= Step::END) {
         gui.widgetStack->setCurrentIndex(next);
         clear();  // Clear screen before rendering new page
@@ -1447,14 +1356,6 @@ void MInstall::gotoPage(int next) noexcept
         refresh();
     }
 
-    if (ui::Context::isTUI() && next == Step::REPLACE) {
-        if (replacer && replacer->installationCount() <= 0) {
-            tui_replaceScanning = true;
-            tui_replaceScanPending = true;
-            tui_focusReplace = 0;
-        }
-    }
-
     if (ui::Context::isGUI()) {
         // modify ui for standard cases
         gui.pushClose->setHidden(next == 0);
@@ -1467,9 +1368,6 @@ void MInstall::gotoPage(int next) noexcept
             // entering the last page
             gui.pushBack->hide();
             gui.pushNext->setText(tr("Finish"));
-        } else if (next == Step::CONFIRM) {
-            isize.setWidth(0);
-            gui.pushNext->setText(tr("Start"));
         } else if (form != forms.cend() && !form->page->nextLabel.isEmpty()) {
             isize.setWidth(0);
             gui.pushNext->setText(form->page->nextLabel);
@@ -1898,47 +1796,6 @@ void MInstall::syncInstallationTuiFromGui() noexcept
     if (tui_checkEncryptAuto) tui_checkEncryptAuto->setEnabled(autoPartEnabled);
 }
 
-void MInstall::setupPageConfirmTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageConfirm...";
-
-    // Create TUI label for confirm title
-    tui_labelConfirmTitle = new ui::QLabel();
-    tui_labelConfirmTitle->setPosition(2, 2);
-    tui_labelConfirmTitle->setText(tr("Installation Confirmation"));
-    tui_labelConfirmTitle->show();
-
-    // Create TUI label for confirmation info
-    tui_labelConfirmInfo = new ui::QLabel();
-    tui_labelConfirmInfo->setPosition(4, 2);
-    tui_labelConfirmInfo->setText(tr("Please review the installation settings.\n\n"
-        "This is the last opportunity to check and confirm\n"
-        "the actions of the installation process.\n\n"
-        "Press ENTER to begin installation or Backspace to go back."));
-    tui_labelConfirmInfo->show();
-}
-
-void MInstall::setupPageReplaceTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageReplace...";
-
-    // Title label
-    tui_labelReplaceTitle = new ui::QLabel();
-    tui_labelReplaceTitle->setPosition(2, 2);
-    tui_labelReplaceTitle->setText(tr("Replace Existing Installation"));
-    tui_labelReplaceTitle->show();
-
-    tui_focusReplace = 0;
-}
-
 void MInstall::setupPagePartitionsTUI() noexcept
 {
     if (!ui::Context::isTUI()) {
@@ -2085,143 +1942,12 @@ void MInstall::renderPageInstallation() noexcept
     }
 }
 
-void MInstall::renderPageConfirm() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    // Render title
-    mvprintw(2, 2, "Installation Confirmation");
-    mvprintw(3, 2, "=========================");
-
-    // Show installation settings
-    int line = 5;
-    int maxY = 0;
-    int maxX = 0;
-    getmaxyx(stdscr, maxY, maxX);
-    auto safePrint = [&](int row, int col, const char *fmt, const char *value) {
-        if (row >= 0 && row < maxY) {
-            mvprintw(row, col, fmt, value);
-        }
-    };
-    auto safePrintLine = [&](int row, int col, const char *text) {
-        if (row >= 0 && row < maxY) {
-            mvprintw(row, col, "%s", text);
-        }
-    };
-    if (gui.radioEntireDrive->isChecked()) {
-        safePrintLine(line++, 2, "Mode: Use entire drive");
-        // Get selected drive name
-        const QString driveName = gui.comboDriveSystem->currentText();
-        if (!driveName.isEmpty()) {
-            const QByteArray driveUtf8 = driveName.toUtf8();
-            safePrint(line++, 2, "Drive: %s", driveUtf8.constData());
-        }
-        if (gui.checkDualDrive->isChecked()) {
-            const QString homeDriver = gui.comboDriveHome->currentText();
-            if (!homeDriver.isEmpty()) {
-                const QByteArray homeUtf8 = homeDriver.toUtf8();
-                safePrint(line++, 2, "Home Drive: %s", homeUtf8.constData());
-            }
-        }
-        if (gui.checkEncryptAuto->isChecked()) {
-            safePrintLine(line++, 2, "Encryption: Enabled");
-        }
-    } else if (gui.radioReplace->isChecked()) {
-        safePrintLine(line++, 2, "Mode: Replace existing installation");
-        // Get selected installation
-        if (replacer && replacer->installationCount() > 0) {
-            size_t count = replacer->installationCount();
-            int safeIndex = tui_focusReplace;
-            if (safeIndex < 0) {
-                safeIndex = 0;
-            } else if (count > 0 && safeIndex >= static_cast<int>(count)) {
-                safeIndex = static_cast<int>(count) - 1;
-            }
-            const QString release = replacer->installationRelease(static_cast<size_t>(safeIndex));
-            if (!release.isEmpty()) {
-                const QByteArray releaseUtf8 = release.toUtf8();
-                safePrint(line++, 2, "Replacing: %s", releaseUtf8.constData());
-            }
-        }
-    } else if (gui.radioCustomPart->isChecked()) {
-        safePrintLine(line++, 2, "Mode: Custom partitioning");
-    }
-
-    line++;
-    safePrintLine(line++, 2, "WARNING: All data on the selected drive will be ERASED!");
-    line++;
-    safePrintLine(line++, 2, "Press ENTER to begin installation");
-    safePrintLine(line++, 2, "Press BACKSPACE to go back");
-}
-
-void MInstall::renderPageReplace() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    // Render title
-    if (tui_labelReplaceTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelReplaceTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    if (tui_replaceScanning) {
-        mvprintw(4, 2, "Detected installations:");
-        mvprintw(6, 4, "Scanning...");
-        mvprintw(8, 2, "Please wait...");
-        return;
-    }
-
-    // Display list of detected installations
-    mvprintw(4, 2, "Detected installations:");
-
-    size_t count = replacer ? replacer->installationCount() : 0;
-    if (count == 0) {
-        mvprintw(6, 4, "(No existing installations found)");
-        mvprintw(8, 2, "Press 'r' to rescan, Backspace to go back");
-    } else {
-        for (size_t i = 0; i < count; ++i) {
-            QString release = replacer->installationRelease(i);
-            const char* marker = (static_cast<int>(i) == tui_focusReplace) ? ">" : " ";
-            if (static_cast<int>(i) == tui_focusReplace) {
-                attron(A_REVERSE);
-            }
-            mvprintw(6 + static_cast<int>(i), 4, "%s %zu. %s", marker, i + 1, release.toUtf8().constData());
-            if (static_cast<int>(i) == tui_focusReplace) {
-                attroff(A_REVERSE);
-            }
-        }
-
-        // Render checkbox
-        if (tui_checkReplacePackages) {
-            auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(tui_checkReplacePackages->tuiWidget());
-            if (tuiWidget) {
-                tuiWidget->render();
-            }
-        }
-
-        mvprintw(17, 2, "UP/DOWN to select, SPACE to toggle option, ENTER to continue, 'r' to rescan");
-    }
-}
-
 bool MInstall::processDeferredActions() noexcept
 {
     if (!ui::Context::isTUI()) {
         return false;
     }
 
-    if (tui_replaceScanPending && replacer) {
-        tui_replaceScanPending = false;
-        replacer->scan(true, true);
-        tui_replaceScanning = false;
-        tui_focusReplace = 0;
-        return true;
-    }
     if (tui_deferredPage >= 0) {
         const int target = tui_deferredPage;
         tui_deferredPage = -1;
@@ -2643,12 +2369,9 @@ void MInstall::renderCurrentPage() noexcept
     }
     if (currentPageIndex == Step::INSTALLATION) {
         renderPageInstallation();
-    } else if (currentPageIndex == Step::REPLACE) {
-        renderPageReplace();
     } else if (currentPageIndex == Step::PARTITIONS) {
         renderPagePartitions();
-    } else if (currentPageIndex == Step::CONFIRM) {
-        renderPageConfirm();
+
     }
 }
 
@@ -2805,42 +2528,6 @@ void MInstall::handleInput(int key) noexcept
 
         ensureFocus();
         applyFocus();
-    } else if (currentPageIndex == Step::REPLACE) {
-        // pageReplace: Select installation to replace
-        size_t count = replacer ? replacer->installationCount() : 0;
-
-        if (key == TUI_KEY_ALT_LEFT) {
-            gotoPage(Step::INSTALLATION);
-        } else if (key == KEY_UP && tui_focusReplace > 0) {
-            tui_focusReplace--;
-        } else if (key == KEY_DOWN && tui_focusReplace < static_cast<int>(count) - 1) {
-            tui_focusReplace++;
-        } else if (key == ' ') {
-            // Space toggles upgrade packages checkbox
-            if (tui_checkReplacePackages) {
-                auto* checkbox = dynamic_cast<qtui::TCheckBox*>(tui_checkReplacePackages->tuiWidget());
-                if (checkbox) {
-                    checkbox->toggle();
-                    // Sync with GUI checkbox
-                    gui.checkReplacePackages->setChecked(checkbox->isChecked());
-                }
-            }
-        } else if (key == 'r' || key == 'R') {
-            // Rescan for installations
-            if (replacer) {
-                tui_replaceScanning = true;
-                tui_replaceScanPending = true;
-            }
-            tui_focusReplace = 0;
-        } else if (key == '\n' || key == KEY_ENTER) {
-            if (count > 0 && replacer) {
-                // Set selected installation in GUI widget for validation
-                replacer->setSelectedInstallation(tui_focusReplace);
-                gotoPage(Step::CONFIRM);
-            }
-        } else if (key == KEY_BACKSPACE) {
-            gotoPage(Step::INSTALLATION);
-        }
     } else if (currentPageIndex == Step::PARTITIONS) {
         // Build device list for navigation
         std::vector<PartMan::Device*> devices;
@@ -3358,15 +3045,7 @@ void MInstall::handleInput(int key) noexcept
                 beep();
             }
         }
-    } else if (currentPageIndex == Step::CONFIRM) {
-        // pageConfirm: Enter to continue to configuration, ESC or backspace to go back
-        if (key == TUI_KEY_ALT_LEFT) {
-            gotoPage(currentPageIndex - 1);
-        } else if (key == '\n' || key == KEY_ENTER) {
-            gotoPage(currentPageIndex + 1);
-        } else if (key == KEY_BACKSPACE) {
-            gotoPage(Step::INSTALLATION);  // Go back to installation type selection
-        }
+
     }
 
 }
@@ -3457,20 +3136,6 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         if (comboHome) comboHome->setFocus(tui_focusInstallationField == 5);
         if (slider) slider->setFocus(tui_focusInstallationField == 6);
         if (encryptAuto) encryptAuto->setFocus(tui_focusInstallationField == 7);
-    } else if (currentPageIndex == Step::REPLACE) {
-        size_t count = replacer ? replacer->installationCount() : 0;
-        if (count > 0 && mouseY >= 6 && mouseY < 6 + static_cast<int>(count)) {
-            int idx = mouseY - 6;
-            if (idx >= 0 && idx < static_cast<int>(count)) {
-                tui_focusReplace = idx;
-            }
-        }
-        if (tui_checkReplacePackages) {
-            auto* checkbox = dynamic_cast<qtui::TCheckBox*>(tui_checkReplacePackages->tuiWidget());
-            if (checkbox && checkbox->handleMouse(mouseY, mouseX)) {
-                gui.checkReplacePackages->setChecked(checkbox->isChecked());
-            }
-        }
     } else if (currentPageIndex == Step::PARTITIONS) {
         const int startRow = 4;
         const int maxVisibleRows = 12;

@@ -41,14 +41,26 @@
 using namespace Qt::Literals::StringLiterals;
 
 Replacer::Replacer(class MProcess &mproc, class PartMan *pman, Ui::MeInstall &ui, Crypto &cman, class MIni &appConf)
-    : proc(mproc), partman(pman), gui(ui), crypto(cman)
+    : installation({}, QCoreApplication::translate("MeInstall", "Installation"), QString()),
+      scanAction({}, QCoreApplication::translate("MeInstall", "Scan for existing installations"), QString()),
+      page{QCoreApplication::translate("MeInstall", "Replace an existing installation"), {&installation, &scanAction}},
+      proc(mproc), partman(pman), gui(ui), crypto(cman)
 {
     appConf.setSection(u"Storage"_s);
     installFromRootDevice = appConf.getBoolean(u"InstallFromRootDevice"_s);
     appConf.setSection();
-    connect(gui.pushReplaceScan, &QPushButton::clicked, this, &Replacer::pushReplaceScan_clicked);
-
-    ui.boxReplaceOptions->hide(); // TODO: Delete when implemented.
+    installation.dropdown = true;
+    installation.requiredMessage = tr("No existing installation selected.");
+    scanAction.shortcut = 'r';
+    scanAction.activate = [this] { scan(true, true); };
+    page.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Replace existing installation") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "If you have an existing installation, you can use this function to replace it with a fresh installation.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "This is particularly useful if you are upgrading from a previous version and want to preserve your data.") + "</p>"_L1
+            "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Warning") + "</b><br/>"_L1
+            + QCoreApplication::translate("MInstall", "There is no guarantee of this working successfully. Ensure you have a good working backup of all important data before continuing.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "This feature is designed to replace an installation performed using the regular install method,"
+                " and may fail to replace an installation with a complex layout or storage scheme. Corruption or data loss may occur.") + "<br/>"_L1
+            + QCoreApplication::translate("MInstall", "To replace an installation with a complex layout or storage scheme, it is recommended to use the custom layout option instead.") + "</p>"_L1;
 }
 Replacer::~Replacer() {
     clean();
@@ -56,11 +68,7 @@ Replacer::~Replacer() {
 
 void Replacer::scan(bool full, bool allowUnlock) noexcept
 {
-    // clear() erases the headers, and clearContents() keeps the cells.
-    while (gui.tableExistInst->rowCount() > 0) {
-        gui.tableExistInst->removeRow(0);
-    }
-
+    installation.setOptions({}, {});
     long long minSpace = partman->volSpecTotal(u"/"_s, false).minimum;
     clean();
     bases.clear();
@@ -131,12 +139,11 @@ void Replacer::scan(bool full, bool allowUnlock) noexcept
         }
     }
 
-    if (gui.tableExistInst->columnCount() > 0) {
-        gui.tableExistInst->resizeColumnToContents(0);
-        for (int col = 1; col < gui.tableExistInst->columnCount(); ++col) {
-            gui.tableExistInst->resizeColumnToContents(col);
-        }
+    QList<ui::FormChoice> choices;
+    for (const auto &base : bases) {
+        choices.append({QString::number(choices.size()), base.deviceLabel + " — "_L1 + base.release});
     }
+    installation.setOptions(std::move(choices), {});
 
     if (!unlocked.empty()) {
         // Lock encrypted volumes that were unlocked in this routine.
@@ -152,24 +159,13 @@ void Replacer::scan(bool full, bool allowUnlock) noexcept
 }
 bool Replacer::saveInstallInfo(const QString &scratchpath, PartMan::Device *device) noexcept
 {
-    const auto &rbase = bases.emplace_back(scratchpath);
-    if(rbase.ok) {
-        const int newrow = gui.tableExistInst->rowCount();
-        gui.tableExistInst->insertRow(newrow);
-        QTableWidgetItem *partit = new QTableWidgetItem(device->friendlyName(true));
-        if (device->curFormat == "crypto_LUKS"_L1 && device->mapCount > 0) {
-            partit->setIcon(QIcon::fromTheme(u"lock"_s));
-        }
-        if (device->parent()) {
-            const QString &tt = tr("Volume %1 on drive %2");
-            partit->setToolTip(tt.arg(device->name, device->parent()->friendlyName()));
-        }
-        gui.tableExistInst->setItem(newrow, 0, partit);
-        gui.tableExistInst->setItem(newrow, 1, new QTableWidgetItem(rbase.release));
-    } else {
+    auto &base = bases.emplace_back(scratchpath);
+    if (!base.ok) {
         bases.pop_back();
+        return false;
     }
-    return rbase.ok;
+    base.deviceLabel = device->friendlyName(true);
+    return true;
 }
 
 void Replacer::clean() noexcept
@@ -183,36 +179,15 @@ void Replacer::clean() noexcept
     partman->scan();
 }
 
-void Replacer::setSelectedInstallation(int row) noexcept
+void Replacer::enterPage()
 {
-    if (row >= 0 && row < gui.tableExistInst->rowCount()) {
-        gui.tableExistInst->setCurrentCell(row, 0);
-    }
-}
-
-QString Replacer::installationRelease(size_t index) const noexcept
-{
-    return (index < bases.size()) ? bases[index].release : QString();
-}
-
-bool Replacer::validate() const noexcept
-{
-    const int currow = gui.tableExistInst->currentRow();
-    assert(static_cast<size_t>(gui.tableExistInst->rowCount()) == bases.size());
-    if (currow < 0 || currow >= (int)bases.size()) {
-        ui::QMessageBox::critical(ui::Context::isGUI() ? gui.boxMain : nullptr,
-            tr("Error"),
-            tr("No existing installation selected."));
-        return false;
-    }
-    return true;
+    if (bases.empty()) scan(true, true);
 }
 
 bool Replacer::preparePartMan() noexcept
 {
-    const int currow = gui.tableExistInst->currentRow();
-    assert(static_cast<size_t>(gui.tableExistInst->rowCount()) == bases.size());
-    assert(currow >= 0 && currow < (int)bases.size());
+    const int currow = installation.choiceIndex(installation.value().toString());
+    if (currow < 0 || size_t(currow) >= bases.size()) return false;
     RootBase &rbase = bases[currow];
 
     partman->scan();
@@ -276,11 +251,7 @@ bool Replacer::preparePartMan() noexcept
     }
 
     // Confirmation and validation
-    QTreeWidgetItem *twroot = new QTreeWidgetItem(gui.treeConfirm);
-    const QTableWidgetItem *tbwdev = gui.tableExistInst->item(currow, 0);
-    assert (tbwdev != nullptr);
-    twroot->setText(0, tr("Replace the installation in %1: %2").arg(tbwdev->text(), rbase.release));
-    return partman->validate(true, twroot);
+    return partman->validate(true, tr("Replace the installation in %1: %2").arg(rbase.deviceLabel, rbase.release));
 }
 
 bool Replacer::promptPass() noexcept
@@ -547,15 +518,4 @@ Replacer::RootBase::CryptEntry::CryptEntry(const QByteArray &line)
     encdev = fields.at(1);
     keyfile = fields.value(2);
     options = fields.value(3);
-}
-
-// Slots
-
-void Replacer::pushReplaceScan_clicked(bool) noexcept
-{
-    gui.pageReplace->setCursor(Qt::WaitCursor);
-    gui.boxReplace->setEnabled(false);
-    scan(true, true);
-    gui.boxReplace->setEnabled(true);
-    gui.pageReplace->unsetCursor();
 }

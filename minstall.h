@@ -139,8 +139,6 @@ private:
     class ui::QCheckBox *tui_checkEncryptAuto = nullptr;
 
     // TUI wrapper widgets for pageConfirm
-    class ui::QLabel *tui_labelConfirmTitle = nullptr;
-    class ui::QLabel *tui_labelConfirmInfo = nullptr;
 
 
     struct RegisteredForm {
@@ -161,19 +159,14 @@ private:
     ui::FormPage splashPage{}, termsPage{}, tipsPage{}, endPage{};
     void setupInstallerPages();
     void installForm(int step, RegisteredForm &form);
+    bool preserveHome();
     void registerPages();
     ui::TuiForm *terminalForm(int step) const;
 
     // TUI wrapper widgets for pageReplace
-    class ui::QLabel *tui_labelReplaceTitle = nullptr;
-    class ui::QCheckBox *tui_checkReplacePackages = nullptr;
-    int tui_focusReplace = 0;  // Selected installation index
-    bool tui_replaceScanning = false;
-    bool tui_replaceScanPending = false;
     bool tui_exitRequested = false;
     bool configurationLoaded = false;
     int tui_spinnerTick = 0;
-    bool tui_installStarting = false;
     int tui_installStartTicks = 0;
     int tui_deferredPage = -1;
 
@@ -248,12 +241,8 @@ private:
 
     // TUI functions
     void setupPageInstallationTUI() noexcept;
-    void setupPageConfirmTUI() noexcept;
-    void setupPageReplaceTUI() noexcept;
     void setupPagePartitionsTUI() noexcept;
     void syncInstallationTuiFromGui() noexcept;
     void renderPageInstallation() noexcept;
-    void renderPageConfirm() noexcept;
-    void renderPageReplace() noexcept;
     void renderPagePartitions() noexcept;
 };

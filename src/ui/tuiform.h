@@ -48,6 +48,7 @@ private:
     QList<Row> rows;
     int focused = -1;
     QString message;
+    const QAbstractItemModel *tree;
     QString documentText;
     QString terminalHint;
     int documentOffset = 0;

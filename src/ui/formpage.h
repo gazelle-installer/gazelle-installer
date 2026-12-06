@@ -6,6 +6,7 @@
 #include <functional>
 
 class MSettings;
+class QAbstractItemModel;
 
 namespace ui {
 
@@ -93,6 +94,7 @@ struct FormPage {
     std::function<QString()> introduction{};
 
     QList<PasswordFields *> passwords{};
+    QAbstractItemModel *tree = nullptr;
     FormField *document = nullptr;
     Qt::TextFormat documentFormat = Qt::PlainText;
     bool banner = false;
