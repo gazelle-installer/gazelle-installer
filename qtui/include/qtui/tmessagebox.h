@@ -66,7 +66,7 @@ public:
     void render() noexcept override;
 
     // Static convenience methods
-    static StandardButton critical(Widget *parent, const QString &title, 
+    static StandardButton critical(Widget *parent, const QString &title,
                                    const QString &text,
                                    StandardButtons buttons = Ok,
                                    StandardButton defaultButton = NoButton) noexcept;
@@ -92,7 +92,8 @@ private:
 
     QList<QRect> buttonRects;
     int selectedButton = 0;
-    bool needsRedraw = true;
+    int firstLine = 0;
+    int visibleLines = 0;
 
     void drawBox(int y, int x, int height, int width) noexcept;
     QString getIconText() const noexcept;

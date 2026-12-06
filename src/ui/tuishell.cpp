@@ -195,7 +195,7 @@ void TuiShell::initializeTerminal()
 {
     std::setlocale(LC_ALL, "");
     initscr();
-    start_color();
+    qtui::initColors();
     raw();
     noecho();
     meta(stdscr, TRUE);
@@ -210,9 +210,6 @@ void TuiShell::initializeTerminal()
 int TuiShell::run()
 {
     mousemask(ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION, nullptr);
-    init_pair(1, COLOR_WHITE, COLOR_BLUE);
-    init_pair(2, COLOR_BLACK, COLOR_WHITE);
-    init_pair(3, COLOR_YELLOW, COLOR_BLUE);
 
     qtui::TerminalCloseSignals closeSignals;
     if (closeSignals.fd() < 0) { endwin(); return EXIT_FAILURE; }

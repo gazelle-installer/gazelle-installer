@@ -32,6 +32,7 @@
 #include "oobe.h"
 #include "ui/context.h"
 #include "ui/itemeditor.h"
+#include "ui/qmessagebox.h"
 #include "ui/qtform.h"
 #include "ui/tuiform.h"
 #include "ui/tuishell.h"
@@ -583,6 +584,53 @@ static void checkTerminalConfirmations(WizardShell &shell)
     }
 }
 
+static void checkTerminalMessages(FILE *terminal)
+{
+    if (has_colors()) {
+        for (short pair = 1; pair <= 5; ++pair) {
+            short foreground, background;
+            if (pair_content(pair, &foreground, &background) == ERR || foreground == background)
+                qFatal("Message-box colour pair %d is unreadable", pair);
+        }
+    }
+
+    using Box = ui::QMessageBox;
+    auto capture = [&](const QString &message, std::initializer_list<int> keys) {
+        const long start = std::ftell(terminal);
+        for (auto key = std::rbegin(keys); key != std::rend(keys); ++key)
+            if (ungetch(*key) == ERR) qFatal("Could not queue message-box input");
+        if (Box::warning(nullptr, "Warning", message, Box::Yes | Box::No, Box::No) != Box::No)
+            qFatal("Scrolling changed the selected button");
+        std::fflush(terminal);
+        QByteArray output(std::ftell(terminal) - start, '\0');
+        if (pread(fileno(terminal), output.data(), output.size(), start) != output.size())
+            qFatal("Could not read the message-box output");
+        return output;
+    };
+
+    const auto list = capture("Too small:<br/><ul><li>root<ul><li>home</li></ul></li>"
+                              "<li>boot &amp; EFI</li></ul><br/>Continue?", {'\n'});
+    for (const auto *part : {"Too small:", "- root", "- home", "- boot & EFI", "Continue?", "[ No ]"})
+        if (!list.contains(part)) qFatal("Missing text in the volume warning: %s", part);
+    if (list.contains("<li>") || list.contains("<ul>") || list.contains("<br/>"))
+        qFatal("The terminal displayed HTML markup");
+
+    QString message = QStringLiteral("A long explanation ").repeated(COLS) + "wrapped ending\n";
+    for (int i = 0; i < LINES; ++i) message += QStringLiteral("Volume %1\n").arg(i);
+    message += "Last question?";
+    const auto initial = capture(message, {'\n'});
+    if (initial.contains("Last question?") || !initial.contains("[ No ]"))
+        qFatal("Expected an overflowing message with visible buttons");
+    const auto scrolled = capture(message, {KEY_DOWN, KEY_UP, KEY_NPAGE, KEY_PPAGE,
+                                           KEY_NPAGE, KEY_NPAGE, KEY_NPAGE, KEY_NPAGE, '\n'});
+    if (!scrolled.contains("wrapped ending") || !scrolled.contains("Last question?"))
+        qFatal("Scrolling did not reveal the whole message");
+
+    if (qtui::displayWrapped(u"ab cdef\n\n界界e\u0301𠀀", 4)
+        != QStringList{"ab", "cdef", "", QStringLiteral("界界"), QStringLiteral("e\u0301𠀀")})
+        qFatal("Word wrapping lost a paragraph or split a wide or combining character");
+}
+
 static void checkQtLiveNext(MInstall &window)
 {
     window.gotoPage(Step::SWAP); // Back from Network.
@@ -965,12 +1013,14 @@ int main(int argc, char **argv)
         if (pipe(keys) || dup2(keys[0], STDIN_FILENO) < 0) qFatal("Could not connect terminal input");
         close(keys[0]);
         if (!terminal || !(screen = newterm("xterm", terminal, stdin))) qFatal("Could not open test terminal");
+        qtui::initColors();
         meta(stdscr, TRUE);
         ui::Context::forceTUI();
         if (mode == "regular") {
             checkTuiTreeTable();
             checkSplitCharacter(keys[1]);
             checkTerminalNumberLayout();
+            checkTerminalMessages(terminal);
         }
     }
 

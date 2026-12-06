@@ -1,6 +1,25 @@
 #include "qmessagebox.h"
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextList>
 
 namespace ui {
+
+static QString terminalText(const QString &text)
+{
+    if (!Qt::mightBeRichText(text)) return text;
+    QTextDocument document;
+    document.setHtml(text);
+    // toPlainText keeps list items on separate lines, but omits their markers.
+    for (auto block = document.begin(); block.isValid(); block = block.next()) {
+        if (const auto *list = block.textList()) {
+            const int depth = qMax(1, list->format().indent());
+            QTextCursor(block).insertText(QString(2 * (depth - 1), u' ') + QStringLiteral("- "));
+        }
+    }
+    return document.toPlainText();
+}
 
 QMessageBox::StandardButton QMessageBox::critical(QWidget* parent, const QString& title, const QString& text,
                                                   StandardButtons buttons, StandardButton defaultButton)
@@ -54,14 +73,15 @@ QMessageBox::StandardButton QMessageBox::showMessageBox(QWidget* parent, Icon ic
             default: break;
         }
 
+        const QString plain = terminalText(text);
         qtui::TMessageBox::StandardButton result;
         if (tuiIcon == qtui::TMessageBox::Critical) {
-            result = qtui::TMessageBox::critical(nullptr, title, text, toTuiButtons(buttons), toTuiButton(defaultButton));
+            result = qtui::TMessageBox::critical(nullptr, title, plain, toTuiButtons(buttons), toTuiButton(defaultButton));
         } else if (tuiIcon == qtui::TMessageBox::Warning) {
-            result = qtui::TMessageBox::warning(nullptr, title, text, toTuiButtons(buttons), toTuiButton(defaultButton));
+            result = qtui::TMessageBox::warning(nullptr, title, plain, toTuiButtons(buttons), toTuiButton(defaultButton));
         } else {
             // Both Information and Question use information
-            result = qtui::TMessageBox::information(nullptr, title, text, toTuiButtons(buttons), toTuiButton(defaultButton));
+            result = qtui::TMessageBox::information(nullptr, title, plain, toTuiButtons(buttons), toTuiButton(defaultButton));
         }
 
         return fromTuiButton(result);

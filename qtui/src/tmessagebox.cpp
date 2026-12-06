@@ -97,7 +97,9 @@ void TMessageBox::render() noexcept
 
     QList<StandardButton> btnList = getButtonList();
 
-    int width = qMax(50, displayWidth(messageText) + 10);
+    int width = 50;
+    for (QStringView line : QStringView(messageText).tokenize(u'\n'))
+        width = qMax(width, displayWidth(line) + 10);
     if (!titleText.isEmpty()) {
         width = qMax(width, displayWidth(titleText) + 6);
     }
@@ -109,11 +111,17 @@ void TMessageBox::render() noexcept
     buttonAreaWidth += (btnList.size() - 1) * 2;
     width = qMin(maxX - 4, qMax(width, buttonAreaWidth + 4));
 
-    int height = 10;
+    const QString iconText = getIconText();
+    const int textInset = iconText.isEmpty() ? 2 : 7;
+    const auto lines = displayWrapped(messageText, width - textInset - 2);
+    const int height = qBound(10, int(lines.size()) + 6, maxY - 2);
+    visibleLines = height - 6;
+    const int lastStart = qMax(0, int(lines.size()) - visibleLines);
+    firstLine = qBound(0, firstLine, lastStart);
     int startY = (maxY - height) / 2;
     int startX = (maxX - width) / 2;
 
-    clear();
+    erase();
 
     drawBox(startY, startX, height, width);
 
@@ -124,7 +132,6 @@ void TMessageBox::render() noexcept
         attroff(COLOR_PAIR(1) | A_BOLD);
     }
 
-    QString iconText = getIconText();
     int contentY = startY + 2;
 
     if (!iconText.isEmpty()) {
@@ -145,16 +152,11 @@ void TMessageBox::render() noexcept
         }
     }
 
-    int textStartX = startX + (iconText.isEmpty() ? 2 : 7);
-    int textWidth = width - (iconText.isEmpty() ? 4 : 9);
-
-    QStringList lines = messageText.split('\n');
-    int lineY = contentY;
-    for (const QString &line : lines) {
-        const QString wrappedLine = displayElided(line, textWidth);
-        mvprintw(lineY++, textStartX, "%s", wrappedLine.toUtf8().constData());
-        if (lineY >= startY + height - 4) break;
-    }
+    const int textStartX = startX + textInset;
+    if (firstLine > 0) mvaddch(contentY - 1, textStartX, ACS_UARROW);
+    for (int i = 0; i < visibleLines && firstLine + i < lines.size(); ++i)
+        mvaddstr(contentY + i, textStartX, lines[firstLine + i].toUtf8().constData());
+    if (firstLine < lastStart) mvaddch(contentY + visibleLines, textStartX, ACS_DARROW);
 
     int buttonY = startY + height - 3;
     const bool showAll = buttonAreaWidth <= width - 2;
@@ -193,7 +195,7 @@ TMessageBox::StandardButton TMessageBox::exec() noexcept
     if (needsInit) {
         // Initialize ncurses for standalone message box
         initscr();
-        start_color();
+        initColors();
         cbreak();
         noecho();
         meta(stdscr, TRUE);
@@ -202,6 +204,7 @@ TMessageBox::StandardButton TMessageBox::exec() noexcept
         curs_set(0);
     }
 
+    firstLine = 0;
     show();
 
     QList<StandardButton> btnList = getButtonList();
@@ -235,14 +238,24 @@ TMessageBox::StandardButton TMessageBox::exec() noexcept
         } else if (ch == '\n' || ch == KEY_ENTER || ch == ' ') {
             result = btnList[selectedButton];
             done = true;
-        } else if (ch == KEY_LEFT || ch == KEY_UP) {
+        } else if (ch == KEY_UP || ch == KEY_DOWN) {
+            firstLine += ch == KEY_UP ? -1 : 1;
+        } else if (ch == KEY_PPAGE || ch == KEY_NPAGE) {
+            firstLine += ch == KEY_PPAGE ? -visibleLines : visibleLines;
+        } else if (ch == KEY_LEFT) {
             selectedButton = (selectedButton - 1 + btnList.size()) % btnList.size();
-        } else if (ch == KEY_RIGHT || ch == KEY_DOWN || ch == '\t') {
+        } else if (ch == KEY_RIGHT || ch == '\t') {
             selectedButton = (selectedButton + 1) % btnList.size();
         } else if (ch == KEY_MOUSE) {
             MEVENT event;
             if (getmouse(&event) == OK) {
-                if (event.bstate & BUTTON1_CLICKED) {
+                if (event.bstate & BUTTON4_PRESSED) {
+                    --firstLine;
+#ifdef BUTTON5_PRESSED
+                } else if (event.bstate & BUTTON5_PRESSED) {
+                    ++firstLine;
+#endif
+                } else if (event.bstate & BUTTON1_CLICKED) {
                     for (int i = 0; i < buttonRects.size(); ++i) {
                         if (buttonRects[i].contains(event.x, event.y)) {
                             result = btnList[i];

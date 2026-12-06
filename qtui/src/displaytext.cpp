@@ -48,6 +48,50 @@ QString displayElided(QStringView text, int columns)
     return displayLeft(text, columns - 3) + QStringLiteral("...");
 }
 
+QStringList displayWrapped(QStringView text, int columns)
+{
+    QStringList lines;
+    for (QStringView paragraph : text.tokenize(u'\n')) {
+        const auto chars = paragraph.toUcs4();
+        qsizetype start = 0;
+        do {
+            QString line;
+            qsizetype end = start, nextWord = start, beforeSpace = 0;
+            int used = 0;
+            for (; end < chars.size(); ++end) {
+                const char32_t c = chars[end] == U'\t' ? U' ' : chars[end];
+                const int cells = characterWidth(c);
+                if (!c || cells < 0) continue;
+                if (c == U' ' && used > 0) {
+                    nextWord = end + 1;
+                    beforeSpace = line.size();
+                }
+                if (used + cells > columns) break;
+                line.append(QChar::fromUcs4(c));
+                used += cells;
+            }
+            if (end < chars.size() && nextWord > start) {
+                line.truncate(beforeSpace);
+                start = nextWord;
+            } else {
+                start = qMax(start + 1, end);
+            }
+            lines.append(line);
+        } while (start < chars.size());
+    }
+    return lines;
+}
+
+void initColors()
+{
+    if (!has_colors() || start_color() == ERR) return;
+    init_pair(1, COLOR_WHITE, COLOR_BLUE);
+    init_pair(2, COLOR_BLACK, COLOR_WHITE);
+    init_pair(3, COLOR_YELLOW, COLOR_BLUE);
+    init_pair(4, COLOR_YELLOW, COLOR_BLUE);
+    init_pair(5, COLOR_CYAN, COLOR_BLUE);
+}
+
 bool terminalTooSmall()
 {
     // Allow room for the partition table, unlock controls, and footer.
