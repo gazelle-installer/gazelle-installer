@@ -17,7 +17,7 @@ using namespace Qt::Literals::StringLiterals;
 using Wizard::Step;
 
 namespace {
-// SIGWINCH wakes a blocking wgetch, but does not make stdin readable. Preserve
+// SIGWINCH wakes a blocking wget_wch, but does not make stdin readable. Preserve
 // ncurses' handler (also used by modal dialogs) and wake the Qt dispatcher.
 volatile sig_atomic_t resizeFd = -1;
 struct sigaction cursesResizeHandler;
@@ -199,6 +199,7 @@ void TuiShell::initializeTerminal()
     start_color();
     raw();
     noecho();
+    meta(stdscr, TRUE);
     keypad(stdscr, TRUE);
     set_escdelay(25);
     // Register Alt+Arrow key sequences as custom key codes
@@ -243,7 +244,7 @@ int TuiShell::run()
     connect(&resize, &QSocketNotifier::activated, this, [this, wakeup] {
         uint64_t count;
         if (read(wakeup, &count, sizeof(count)) > 0 && !modal && !exitRequested)
-            readTimer.start(0); // wgetch delivers KEY_RESIZE even without keyboard input.
+            readTimer.start(0); // wget_wch delivers KEY_RESIZE even without keyboard input.
     });
 
     QSocketNotifier notifier(STDIN_FILENO, QSocketNotifier::Read);
@@ -275,7 +276,7 @@ void TuiShell::readInput()
     if (!input || modal || exitRequested || terminating) return;
     input->setEnabled(true);
     timeout(0);
-    const int key = getch();
+    const int key = qtui::readKey(stdscr);
     timeout(-1); // Blocking dialogs own the terminal while dispatch runs.
     if (qtui::terminalClosePending()) { requestClose(false); return; }
     if (key == ERR) return;

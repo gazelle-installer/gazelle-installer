@@ -31,7 +31,7 @@
 #include "ui/itemeditor.h"
 #include "ui/qtform.h"
 #include "ui/tuishell.h"
-#include <ncurses.h>
+#include "qtui/terminalinput.h"
 
 using Wizard::Step;
 
@@ -489,6 +489,36 @@ static void checkQtLiveNext(MInstall &window)
     if (!next->isEnabled()) qFatal("Correcting the numeric field did not enable Qt Next");
 }
 
+static void checkReplacePassphrase(MInstall &window, int fd)
+{
+    writeFixture("lsblk", R"(#!/bin/sh
+echo '{"blockdevices":[{"type":"disk","name":"fixture","path":"/dev/fixture","size":68719476736,"children":[
+{"name":"fixture1","path":"/dev/fixture1","size":34359738368,"fstype":"crypto_LUKS"}]}]}'
+)");
+    writeFixture("cryptsetup", R"(#!/bin/sh
+case "$1" in
+    luksUUID) echo fixture ;;
+    --readonly) /bin/cat > unlock-input ;;
+esac
+)");
+    for (const auto *script : {"lsblk", "cryptsetup"})
+        if (!QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::ExeOwner))
+            qFatal("Could not make Replace fixtures executable");
+
+    // At 254 bytes, Backspace frees the entire final grapheme. A two-byte
+    // character and a space then fit exactly, leaving no room for Ă.
+    const QString prefix = QString(125, u'é') + u'a';
+    const QByteArray keys = prefix.toUtf8() + "e\xcc\x81\x7f" + QStringLiteral("é Ă\n").toUtf8();
+    if (write(fd, keys.constData(), keys.size()) != keys.size()) qFatal("Could not send passphrase");
+    const auto *page = window.pageDefinition(Step::REPLACE);
+    for (auto *field : page->fields)
+        if (field->kind == ui::FormField::Kind::Button) field->activate();
+    QFile captured("unlock-input");
+    if (!captured.open(QIODevice::ReadOnly) || captured.readAll() != (prefix + QStringLiteral("é ")).toUtf8())
+        qFatal("Replace supplied different UTF-8 bytes to cryptsetup");
+    if (!QFile::remove("lsblk") || !QFile::remove("cryptsetup")) qFatal("Could not remove Replace fixtures");
+}
+
 static void checkPendingSwapSize(MInstall &window)
 {
     auto &terminal = dynamic_cast<TuiShell &>(window.frontend());
@@ -499,6 +529,9 @@ static void checkPendingSwapSize(MInstall &window)
     size->setValue(2);
     terminal.handleInput('\t');
     terminal.renderCurrentPage();
+    if (unget_wch(L'Ă') == ERR) qFatal("Could not queue non-numeric text");
+    terminal.handleInput(qtui::readKey(stdscr));
+    if (size->inputInvalid()) qFatal("Number field accepted a non-ASCII character");
     terminal.handleInput(KEY_BACKSPACE);
     terminal.handleInput('9');
     if (window.canGoNext() || !size->inputInvalid() || size->value().toInt() != 2)
@@ -524,6 +557,17 @@ static void checkPendingSwapSize(MInstall &window)
 static void sendTerminalKey(int fd, char key)
 {
     if (write(fd, &key, 1) != 1) qFatal("Could not send terminal input");
+}
+
+static void checkSplitCharacter(int fd)
+{
+    const QByteArray bytes = QStringLiteral("𠀀").toUtf8();
+    for (int i = 0; i < bytes.size(); ++i) {
+        sendTerminalKey(fd, bytes.at(i));
+        const int key = qtui::readModalKey(stdscr, 0);
+        if (i + 1 == bytes.size() ? qtui::keyText(key) != u"𠀀" : key != ERR)
+            qFatal("Lost a character split across nonblocking reads");
+    }
 }
 
 static void checkTerminalNavigation(MInstall &window, TuiShell &shell, int fd)
@@ -668,8 +712,12 @@ int main(int argc, char **argv)
         if (pipe(keys) || dup2(keys[0], STDIN_FILENO) < 0) qFatal("Could not connect terminal input");
         close(keys[0]);
         if (!terminal || !(screen = newterm("xterm", terminal, stdin))) qFatal("Could not open test terminal");
+        meta(stdscr, TRUE);
         ui::Context::forceTUI();
-        if (mode == "regular") checkTuiTreeTable();
+        if (mode == "regular") {
+            checkTuiTreeTable();
+            checkSplitCharacter(keys[1]);
+        }
     }
 
     {
@@ -735,6 +783,7 @@ int main(int argc, char **argv)
         if (mode == "regular") checkCountdownCancel(window, tui);
         if (tui && mode == "regular") {
             checkTerminalConfirmations(window.frontend());
+            checkReplacePassphrase(window, keys[1]);
             checkPendingSwapSize(window);
         }
         QObject::connect(stack, &QStackedWidget::currentChanged, &window, [&](int page) { visited << page; });

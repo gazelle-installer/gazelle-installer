@@ -187,6 +187,7 @@ TMessageBox::StandardButton TMessageBox::exec() noexcept
         start_color();
         cbreak();
         noecho();
+        meta(stdscr, TRUE);
         keypad(stdscr, TRUE);
         mousemask(ALL_MOUSE_EVENTS, nullptr);
         curs_set(0);

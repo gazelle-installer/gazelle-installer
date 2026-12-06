@@ -3,12 +3,14 @@
 #include <clocale>
 #include "qtui/displaytext.h"
 #include "qtui/tcombobox.h"
-#include <ncurses.h>
-
 #include "ui/tuitreetable.h"
+#include "qtui/terminalinput.h"
 
 static void checkTerminalText()
 {
+    std::setlocale(LC_CTYPE, "C");
+    if (qtui::displayWidth(u"├▲") != 2 || qtui::displayLeft(u"├▲", 1) != u"├")
+        qFatal("Printable glyphs disappeared in the C locale");
     if (!std::setlocale(LC_CTYPE, "C.UTF-8")) qFatal("UTF-8 locale unavailable");
     using qtui::displayWidth;
     using qtui::displayLeft;
@@ -46,6 +48,43 @@ static void checkTerminalText()
     edit.handleMouse(1, 5); // Second display cell of 界.
     edit.handleKey(KEY_DC);
     if (edit.text() != u"a𠀀") qFatal("Click on a wide character picked the wrong position");
+
+    auto wideKey = [](wchar_t character) {
+        if (unget_wch(character) == ERR) qFatal("Could not queue wide character");
+        return qtui::readKey(stdscr);
+    };
+    edit.clear();
+    edit.setEchoMode(qtui::TLineEdit::Password);
+    edit.setWidth(8);
+    edit.setMaxLength(5); // UTF-16 units: one BMP, one supplementary, one combining sequence.
+    const int breve = wideKey(L'Ă');
+    if (breve == KEY_DOWN || !qtui::isTextKey(breve)) qFatal("Unicode collided with KEY_DOWN");
+    edit.handleKey(breve);
+    edit.handleKey(wideKey(L'𠀀'));
+    edit.handleKey('e');
+    edit.handleKey(wideKey(L'\u0301'));
+    if (edit.text() != u"Ă𠀀e\u0301") qFatal("Wide input did not round-trip");
+    edit.render();
+    if (getcurx(stdscr) != 6 || (mvinch(1, 5) & A_CHARTEXT) != '*' || (mvinch(1, 6) & A_CHARTEXT) != ' ')
+        qFatal("Password cursor or masking disagreed with its three graphemes");
+    edit.handleKey(KEY_BACKSPACE);
+    edit.setMaxLength(4);
+    edit.handleKey(wideKey(L'𠀀'));
+    if (edit.text() != u"Ă𠀀") qFatal("Backspace or the length limit split a grapheme");
+    edit.handleKey(wideKey(L'\u0378')); // Unassigned.
+    if (edit.text() != u"Ă𠀀") qFatal("Accepted an unassigned code point");
+    edit.clear();
+    edit.setMaxLength(5);
+    for (wchar_t character : {L'👩', L'\u200d', L'🔬'}) edit.handleKey(wideKey(character));
+    edit.render();
+    if (edit.text() != u"👩\u200d🔬" || getcurx(stdscr) != 4) qFatal("Joined emoji should occupy one password cell");
+    edit.handleKey(KEY_BACKSPACE);
+    edit.handleKey(wideKey(L'\u200c'));
+    edit.handleKey(wideKey(L'\u202e')); // Bidi override.
+    if (edit.text() != u"\u200c") qFatal("Incorrect handling of Unicode join or bidi controls");
+    for (int key : {int('\t'), KEY_MOUSE, KEY_RESIZE, KEY_DOWN, 600, 601}) {
+        if (ungetch(key) == ERR || qtui::readKey(stdscr) != key) qFatal("Plain or function key was remapped");
+    }
 
     qtui::TComboBox combo;
     for (int i = 0; i < 14; ++i) combo.addItem(QString::number(i));
@@ -150,6 +189,8 @@ void checkTuiTreeTable()
     table.handleKey('m');  // 2048 MB
     table.handleKey(KEY_BACKSPACE);
     table.handleKey('7');
+    if (unget_wch(L'Ă') == ERR) qFatal("Could not queue non-numeric text");
+    table.handleKey(qtui::readKey(stdscr));
     table.handleKey('\n');
     if (size.data(Qt::EditRole).toLongLong() != 2047) qFatal("Conversion to MB");
     model.setData(size, 512);

@@ -3,7 +3,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
-#include <ncurses.h>
+#include "qtui/terminalinput.h"
 
 namespace ui {
 using namespace Qt::Literals::StringLiterals;
@@ -316,7 +316,7 @@ void TuiTreeTable::editKey(int key)
         const double value = input.text().toDouble(&ok);
         if (ok && !max && toGiB != gibibytes) input.setText(sizeText(toGiB ? value / 1024 : value * 1024));
         gibibytes = toGiB;
-    } else if (key < ' ' || key >= 127 || (key >= '0' && key <= '9') || (range.minimum < 0 && key == '-')
+    } else if (key < ' ' || (key >= 127 && !qtui::isTextKey(key)) || (key >= '0' && key <= '9') || (range.minimum < 0 && key == '-')
                || (range.sizeInMiB && (key == '.' || key == ','))) {
         input.handleKey(key == ',' ? '.' : key);
     } else beep();

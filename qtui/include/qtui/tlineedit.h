@@ -33,17 +33,17 @@ public:
     QString placeholderText() const noexcept { return placeholder; }
 
     void render() noexcept override;
-    
+
     void setPosition(int row, int col) noexcept { this->row = row; this->col = col; }
     void setWidth(int width) noexcept;
     void setFocus(bool focused) noexcept { this->focused = focused; }
     bool hasFocus() const noexcept { return focused; }
-    
+
     void clear() noexcept;
-    
+
     // Position cursor for focused widget (call after all widgets are rendered)
     void showCursor() noexcept;
-    
+
     bool handleMouse(int mouseY, int mouseX) noexcept;
     bool handleKey(int key) noexcept;
 
@@ -69,10 +69,10 @@ private:
     void moveCursorRight() noexcept;
     void moveCursorHome() noexcept;
     void moveCursorEnd() noexcept;
-    void insertChar(QChar ch) noexcept;
+    void insertText(const QString &text) noexcept;
     void deleteChar() noexcept;
     void backspace() noexcept;
-    QString getDisplayText() const noexcept;
+    int columns(QStringView text) const noexcept;
     void adjustOffset() noexcept;
 };
 

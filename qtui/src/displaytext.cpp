@@ -1,14 +1,29 @@
 #include "qtui/displaytext.h"
 #include <QList>
+#include <QTextBoundaryFinder>
 #include <cwchar>
 #include <ncurses.h>
 
 namespace qtui {
 
+int graphemeCount(QStringView text)
+{
+    QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, text);
+    int count = 0;
+    while (boundary.toNextBoundary() >= 0) ++count;
+    return count;
+}
+
+static int characterWidth(char32_t character)
+{
+    const int width = wcwidth(character);
+    return width < 0 && QChar::isPrint(character) ? 1 : width;
+}
+
 int displayWidth(QStringView text)
 {
     int columns = 0;
-    for (char32_t c : text.toUcs4()) columns += qMax(0, wcwidth(c));
+    for (char32_t c : text.toUcs4()) columns += qMax(0, characterWidth(c));
     return columns;
 }
 
@@ -16,7 +31,7 @@ QString displayLeft(QStringView text, int columns)
 {
     QString visible;
     for (char32_t c : text.toUcs4()) {
-        const int width = wcwidth(c);
+        const int width = characterWidth(c);
         if (c == 0 || width < 0) continue;
         if (width > columns) break;
         visible.append(QChar::fromUcs4(c));

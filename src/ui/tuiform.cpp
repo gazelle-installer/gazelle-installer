@@ -10,7 +10,7 @@
 #include "choicebinding.h"
 #include "qtui/tcombobox.h"
 #include "qtui/tpushbutton.h"
-#include <ncurses.h>
+#include "qtui/terminalinput.h"
 
 namespace ui {
 
@@ -273,7 +273,7 @@ bool TuiForm::handleControlKey(int key)
     }
     for (const Row &row : rows) {
         if (row.enabled() && row.button && ((row.field->functionKey && key == KEY_F(row.field->functionKey))
-            || (!editingText() && !row.field->shortcut.isNull() && QChar(key).toLower() == row.field->shortcut.toLower()))) {
+            || (!editingText() && key >= 32 && key < 127 && QChar(key).toLower() == row.field->shortcut.toLower()))) {
             row.button->click();
             return true;
         }
@@ -306,7 +306,10 @@ void TuiForm::handleKey(int key)
     }
     if (key == '\t' || key == KEY_DOWN || (key == 27 && editingText())) moveFocus(1);
     else if (key == KEY_BTAB || key == KEY_UP) moveFocus(-1);
-    else if (editingText()) rows[focused].edit->handleKey(key);
+    else if (editingText()) {
+        const Row &row = rows[focused];
+        if (row.field->kind != FormField::Kind::Number || !qtui::isTextKey(key)) row.edit->handleKey(key);
+    }
     else if (focused >= 0 && rows[focused].radio) rows[focused].radio->handleKey(key);
     else if (focused >= 0 && rows[focused].check) rows[focused].check->handleKey(key);
 }

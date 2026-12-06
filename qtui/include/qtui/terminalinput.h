@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QString>
 #include <signal.h>
 #include <ncurses.h>
 
@@ -23,6 +24,12 @@ private:
 
 void interruptTerminalInput();
 bool terminalClosePending();
+
+// ASCII (including controls), ERR and ncurses key codes retain their original
+// values. Non-ASCII characters carry a tag so e.g. U+0102 cannot mean KEY_DOWN.
+int readKey(WINDOW *window);
+bool isTextKey(int key);
+QString keyText(int key); // Printable text (including ASCII) and Unicode join controls.
 int readModalKey(WINDOW *window, int timeoutMs = -1);
 
 } // namespace qtui

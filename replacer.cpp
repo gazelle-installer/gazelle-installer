@@ -16,6 +16,7 @@
  *
  * This file is part of the gazelle-installer.
  ****************************************************************************/
+#include <algorithm>
 #include <set>
 #include <mntent.h>
 #include <QFormLayout>
@@ -26,6 +27,7 @@
 #include <QDialogButtonBox>
 #include <QPushButton>
 #include <QLineEdit>
+#include <QTextBoundaryFinder>
 #include <QMessageBox>
 #include "ui/qmessagebox.h"
 #include "ui/context.h"
@@ -282,7 +284,16 @@ bool Replacer::promptPass() noexcept
     if (ui::Context::isTUI()) {
         ui::Context::TerminalModal modal;
         constexpr int height = 8, width = 50;
-        QByteArray password;
+        constexpr int maxBytes = 254;
+        QString password;
+        password.reserve(maxBytes);
+        int byteCount = 0;
+        const auto utf8Size = [](QStringView text) {
+            QByteArray bytes = text.toUtf8();
+            const int size = bytes.size();
+            bytes.fill('#');
+            return size;
+        };
         int key = ERR;
         while (key != 27) {
             if (qtui::terminalTooSmall()) {
@@ -303,13 +314,28 @@ bool Replacer::promptPass() noexcept
             mvwaddstr(win, 5, 2, "ENTER=OK  ESC=Ignore");
             curs_set(1);
             do {
-                const int stars = qMin(int(password.size()), width - 7);
+                const int stars = qMin(qtui::graphemeCount(password), width - 7);
                 mvwhline(win, 3, 3, ' ', width - 6);
                 mvwhline(win, 3, 3, '*', stars);
                 wmove(win, 3, 3 + stars);
                 key = qtui::readModalKey(win);
-                if (key == KEY_BACKSPACE || key == 127 || key == 8) password.chop(1);
-                else if (password.size() < 254 && key >= 32 && key < 127) password.append(char(key));
+                if (key == KEY_BACKSPACE || key == 127 || key == 8) {
+                    QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, QStringView{password});
+                    boundary.toEnd();
+                    const auto start = boundary.toPreviousBoundary();
+                    if (start >= 0) {
+                        byteCount -= utf8Size(QStringView(password).sliced(start));
+                        std::fill(password.begin() + start, password.end(), u'#');
+                        password.truncate(start);
+                    }
+                } else if (QString text = qtui::keyText(key); !text.isEmpty()) {
+                    const int bytes = utf8Size(text);
+                    if (byteCount + bytes <= maxBytes) {
+                        password.append(QStringView{text});
+                        byteCount += bytes;
+                    }
+                    text.fill(u'#');
+                }
             } while (key != KEY_RESIZE && key != '\n' && key != KEY_ENTER && key != 27);
             delwin(win);
             if (key != KEY_RESIZE) break;
@@ -320,8 +346,8 @@ bool Replacer::promptPass() noexcept
         curs_set(0);
         touchwin(stdscr);
         refresh();
-        if (key == '\n' || key == KEY_ENTER) cryptoPass = password;
-        password.fill('#');
+        if (key == '\n' || key == KEY_ENTER) cryptoPass = password.toUtf8();
+        password.fill(u'#');
         return !cryptoPass.isEmpty();
     }
 

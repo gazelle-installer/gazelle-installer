@@ -1,5 +1,6 @@
 #include "qtui/displaytext.h"
 #include "qtui/tlineedit.h"
+#include "qtui/terminalinput.h"
 #include <QTextBoundaryFinder>
 #include <ncurses.h>
 
@@ -28,14 +29,11 @@ void TLineEdit::clear() noexcept
     setText(QString());
 }
 
-QString TLineEdit::getDisplayText() const noexcept
+int TLineEdit::columns(QStringView text) const noexcept
 {
-    if (echoMode == NoEcho) {
-        return QString();
-    } else if (echoMode == Password || echoMode == PasswordEchoOnEdit) {
-        return QString(editText.length(), '*');
-    }
-    return editText;
+    if (echoMode == Normal) return qtui::displayWidth(text);
+    if (echoMode == NoEcho) return 0;
+    return graphemeCount(text);
 }
 
 void TLineEdit::setWidth(int width) noexcept
@@ -46,19 +44,23 @@ void TLineEdit::setWidth(int width) noexcept
 
 void TLineEdit::adjustOffset() noexcept
 {
-    const QString display = getDisplayText();
-    if (cursorPos < displayOffset) displayOffset = cursorPos;
-    if (display.isEmpty()) { displayOffset = 0; return; }
-    const auto prefix = QStringView(display).left(cursorPos);
-    if (qtui::displayWidth(prefix.sliced(displayOffset)) < displayWidth) return;
-
+    if (editText.isEmpty()) { displayOffset = cursorPos = 0; return; }
+    // An edit can join graphemes on either side of the cursor.
     QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, editText);
     boundary.setPosition(cursorPos);
-    int columns = 0;
+    if (!boundary.isAtBoundary()) cursorPos = boundary.toNextBoundary();
+    if (cursorPos < displayOffset) displayOffset = cursorPos;
+    boundary.setPosition(displayOffset);
+    if (!boundary.isAtBoundary()) displayOffset = boundary.toPreviousBoundary();
+    const auto prefix = QStringView(editText).left(cursorPos);
+    if (columns(prefix.sliced(displayOffset)) < displayWidth) return;
+
+    boundary.setPosition(cursorPos);
+    int used = 0;
     displayOffset = cursorPos;
     for (int previous; (previous = boundary.toPreviousBoundary()) >= 0; ) {
-        columns += qtui::displayWidth(prefix.sliced(previous, displayOffset - previous));
-        if (columns >= displayWidth) break; // Reserve a cell for the cursor.
+        used += columns(prefix.sliced(previous, displayOffset - previous));
+        if (used >= displayWidth) break; // Reserve a cell for the cursor.
         displayOffset = previous;
     }
 }
@@ -93,12 +95,11 @@ void TLineEdit::moveCursorEnd() noexcept
     adjustOffset();
 }
 
-void TLineEdit::insertChar(QChar ch) noexcept
+void TLineEdit::insertText(const QString &text) noexcept
 {
-    if (editText.length() >= maxLen) return;
-    
-    editText.insert(cursorPos, ch);
-    cursorPos++;
+    if (editText.size() + text.size() > maxLen) return;
+    editText.insert(cursorPos, text);
+    cursorPos += text.size();
     adjustOffset();
     emit textChanged(editText);
     emit textEdited(editText);
@@ -110,6 +111,7 @@ void TLineEdit::deleteChar() noexcept
         QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, editText);
         boundary.setPosition(cursorPos);
         editText.remove(cursorPos, boundary.toNextBoundary() - cursorPos);
+        adjustOffset();
         emit textChanged(editText);
         emit textEdited(editText);
     }
@@ -140,9 +142,12 @@ void TLineEdit::render() noexcept
     }
 
     adjustOffset();
-    const QString display = getDisplayText();
-    const bool hint = display.isEmpty() && !focused;
-    const QString visible = displayLeft(hint ? QStringView(placeholder) : QStringView(display).sliced(displayOffset), displayWidth);
+    const auto text = QStringView(editText).sliced(displayOffset);
+    const bool hint = (editText.isEmpty() || echoMode == NoEcho) && !focused;
+    QString visible;
+    if (hint) visible = displayLeft(placeholder, displayWidth);
+    else if (echoMode == Normal) visible = displayLeft(text, displayWidth);
+    else visible = QString(qMin(columns(text), displayWidth), '*');
     mvaddch(row, col, '[');
     if (hint) attron(A_DIM);
     mvhline(row, col + 1, ' ', displayWidth);
@@ -165,16 +170,15 @@ void TLineEdit::render() noexcept
 bool TLineEdit::handleMouse(int mouseY, int mouseX) noexcept
 {
     if (!enabled || !visible) return false;
-    
+
     if (mouseY == row && mouseX >= col + 1 && mouseX < col + displayWidth + 1) {
-        const QString display = getDisplayText();
-        if (display.isEmpty()) return true;
+        if (editText.isEmpty() || echoMode == NoEcho) return true;
         QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, editText);
         boundary.setPosition(displayOffset);
         cursorPos = displayOffset;
         int available = mouseX - col - 1;
         for (int end; (end = boundary.toNextBoundary()) >= 0; ) {
-            const int width = qtui::displayWidth(QStringView(display).sliced(cursorPos, end - cursorPos));
+            const int width = columns(QStringView(editText).sliced(cursorPos, end - cursorPos));
             if (width > available) break;
             cursorPos = end;
             available -= width;
@@ -192,52 +196,52 @@ bool TLineEdit::handleKey(int key) noexcept
         case KEY_LEFT:
             moveCursorLeft();
             return true;
-            
+
         case KEY_RIGHT:
             moveCursorRight();
             return true;
-            
+
         case KEY_HOME:
             moveCursorHome();
             return true;
-            
+
         case KEY_END:
             moveCursorEnd();
             return true;
-            
+
         case KEY_BACKSPACE:
         case 127:
         case 8:
             backspace();
             return true;
-            
+
         case KEY_DC:
             deleteChar();
             return true;
-            
+
         case '\n':
         case KEY_ENTER:
             emit returnPressed();
             emit editingFinished();
             return true;
-            
-        default:
-            if (key >= 32 && key < 127) {
-                insertChar(QChar(key));
+
+        default: {
+            const QString text = keyText(key);
+            if (!text.isEmpty()) {
+                insertText(text);
                 return true;
             }
             break;
+        }
     }
-    
+
     return false;
 }
 
 void TLineEdit::showCursor() noexcept
 {
     if (focused && enabled && visible) {
-        const QString display = getDisplayText();
-        const int visualCursor = display.isEmpty() ? 0
-            : qtui::displayWidth(QStringView(display).sliced(displayOffset, cursorPos - displayOffset));
+        const int visualCursor = columns(QStringView(editText).sliced(displayOffset, cursorPos - displayOffset));
         move(row, col + 1 + visualCursor);
         curs_set(1);
     }
