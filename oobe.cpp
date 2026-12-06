@@ -44,8 +44,8 @@
 using namespace Qt::Literals::StringLiterals;
 using ui::FormField;
 
-Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool oem, bool modeOOBE, bool pretend, QObject *parent)
-    : QObject(parent), proc(mproc), core(mcore), gui(ui),
+Oobe::Oobe(MProcess &mproc, Core &mcore, WizardHost &host, MIni &appConf, bool oem, bool modeOOBE, bool pretend, QObject *parent)
+    : QObject(parent), proc(mproc), core(mcore), host(host),
     computerName(FormField::text(u"ComputerName"_s, QCoreApplication::translate("MeInstall", "Computer name:"), QString(),
         QCoreApplication::translate("MInstall", "Enter computer name"))),
     domain(FormField::text(u"Domain"_s, QCoreApplication::translate("MeInstall", "Computer domain:"),
@@ -406,7 +406,7 @@ ui::FormError Oobe::validateUserInfo(bool automatic) const
     }
     if (!automatic) {
         auto confirmEmpty = [this](const QString &message) {
-            return ui::QMessageBox::warning(gui.boxMain, tr("Warning"),
+            return ui::QMessageBox::warning(host.dialogParent(), tr("Warning"),
                 message + "\n\n"_L1 + tr("Are you sure you want to continue?"),
                 ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No) == ui::QMessageBox::Yes;
         };
@@ -460,7 +460,7 @@ void Oobe::manageConfig(MSettings &config) noexcept
     network.manageConfig(config);
 
     // Localization page
-    config.setSection(u"Localization"_s, gui.widgetStack->widget(Wizard::LOCALIZATION));
+    config.setSection(u"Localization"_s, host.pageWidget(Wizard::LOCALIZATION));
     if (!save) {
         const QString requested = config.getString(u"Timezone"_s, QTimeZone::systemTimeZoneId());
         const QString region = requested.section('/', 0, 0);
@@ -477,7 +477,7 @@ void Oobe::manageConfig(MSettings &config) noexcept
 
     // User Accounts page
     if (!haveSnapshotUserAccounts) {
-        config.setSection(u"User"_s, gui.widgetStack->widget(Wizard::USER));
+        config.setSection(u"User"_s, host.pageWidget(Wizard::USER));
         user.manageConfig(config);
         if (online) saveDesktop.setValue(false);
         oldHome.manageConfig(config);

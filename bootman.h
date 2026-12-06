@@ -24,7 +24,7 @@
 
 #include <QObject>
 #include <QCommandLineParser>
-#include "ui_meinstall.h"
+#include "wizardhost.h"
 #include "ui/formpage.h"
 
 class BootMan : public QObject
@@ -32,7 +32,7 @@ class BootMan : public QObject
     Q_OBJECT
     class MProcess &proc;
     class Core &core;
-    Ui::MeInstall &gui;
+    WizardHost &host;
     ui::FormField installGrub, target, location, hostSpecific;
     ui::FormPage page;
     QList<ui::FormChoice> bootLocations(const QString &type) const;
@@ -43,7 +43,7 @@ class BootMan : public QObject
     bool brave;
     void selectBootMain() noexcept;
 public:
-    BootMan(class MProcess &mproc, class Core &mcore, class PartMan &pman, Ui::MeInstall &ui,
+    BootMan(class MProcess &mproc, class Core &mcore, class PartMan &pman, WizardHost &host,
         class MIni &appConf, const QCommandLineParser &appArgs, QObject *parent = nullptr) noexcept;
     void manageConfig(class MSettings &config) noexcept;
     const ui::FormPage &bootPage() const { return page; }

@@ -22,7 +22,7 @@
 #include <vector>
 #include <QString>
 #include <QStringList>
-#include "ui_meinstall.h"
+#include "wizardhost.h"
 #include "partman.h"
 #include "ui/formpage.h"
 
@@ -31,7 +31,7 @@ class Replacer : public QObject
     Q_OBJECT
 public:
     class RootBase;
-    Replacer(class MProcess &mproc, class PartMan *pman, class Ui::MeInstall &ui, class Crypto &cman, class MIni &appConf);
+    Replacer(class MProcess &mproc, class PartMan *pman, WizardHost &host, class Crypto &cman, class MIni &appConf);
     ~Replacer();
     void scan(bool full, bool allowUnlock = false) noexcept;
     void clean() noexcept;
@@ -51,7 +51,7 @@ private:
     std::vector<RootBase> bases;
     class MProcess &proc;
     class PartMan *partman;
-    class Ui::MeInstall &gui;
+    WizardHost &host;
     class Crypto &crypto;
     bool inScan = false;
     bool canReplace = false;

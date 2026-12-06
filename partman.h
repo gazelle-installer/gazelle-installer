@@ -29,7 +29,7 @@
 #include <QStyledItemDelegate>
 #include <QString>
 
-#include "ui_meinstall.h"
+#include "wizardhost.h"
 
 #define KB 1024LL
 #define MB 1048576LL
@@ -94,7 +94,7 @@ public:
     QString bootUUID;
     QString bootPartPath;
     class AutoPart *autopart = nullptr;
-    PartMan(class MProcess &mproc, class Core &mcore, class Ui::MeInstall &ui, class Crypto &cman,
+    PartMan(class MProcess &mproc, class Core &mcore, WizardHost &host, class Crypto &cman,
         const class MIni &appConf, const QCommandLineParser &appArgs, QObject *parent = nullptr);
     ~PartMan();
     void scan(Device *drvstart = nullptr);
@@ -139,7 +139,7 @@ private:
     class Core &core;
     class Device *root = nullptr;
     class Device *changing = nullptr;
-    Ui::MeInstall &gui;
+    WizardHost &host;
     class Crypto &crypto;
     bool brave;
     void resizeColumnsToFit() noexcept;

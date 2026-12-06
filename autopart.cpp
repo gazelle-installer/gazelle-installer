@@ -37,8 +37,8 @@ using namespace Qt::Literals::StringLiterals;
 using ui::FormField;
 
 AutoPart::AutoPart(MProcess &mproc, Core &mcore, PartMan *pman,
-    Ui::MeInstall &ui, MIni &appConf, QObject *parent) noexcept
-    : QObject(parent), proc(mproc), core(mcore), gui(ui), partman(pman),
+    WizardHost &host, MIni &appConf, QObject *parent) noexcept
+    : QObject(parent), proc(mproc), core(mcore), host(host), partman(pman),
       mode(FormField::radio(u"Target"_s, {}, {
           {u"Drives"_s, QCoreApplication::translate("MeInstall", "Regular install using the entire disk")},
           {u"Partitions"_s, QCoreApplication::translate("MeInstall", "Customize the disk layout")},
@@ -93,7 +93,7 @@ AutoPart::AutoPart(MProcess &mproc, Core &mcore, PartMan *pman,
 
 void AutoPart::manageConfig(MSettings &config) noexcept
 {
-    config.setSection(u"Storage"_s, gui.widgetStack->widget(Wizard::INSTALLATION));
+    config.setSection(u"Storage"_s, host.pageWidget(Wizard::INSTALLATION));
     if (config.isSave() && replacing()) return;
     mode.manageConfig(config);
     if (config.isSave() && !entireDrive()) return;
@@ -197,7 +197,7 @@ bool AutoPart::validate(bool automatic, const QString &project) const noexcept
     PartMan::Device *drvhome = dual.value().toBool() ? selectedDrive(home) : drvsystem;
     if (!drvsystem || !drvhome) return false;
     if (!automatic && !core.detectEFI() && drvsystem->size >= 2*TB) {
-        const auto answer = ui::QMessageBox::warning(gui.boxMain, tr("Warning"),
+        const auto answer = ui::QMessageBox::warning(host.dialogParent(), tr("Warning"),
             tr("The selected drive has a capacity of at least 2TB and must be"
                 " formatted using GPT. On some systems, a GPT-formatted disk will not boot.")
             + '\n' + tr("Are you sure you want to continue?"),
@@ -206,7 +206,7 @@ bool AutoPart::validate(bool automatic, const QString &project) const noexcept
     }
     if (dual.value().toBool()) {
         if (drvhome == drvsystem) {
-            ui::QMessageBox::critical(gui.boxMain, QString(),
+            ui::QMessageBox::critical(host.dialogParent(), QString(),
                 tr("The system and home drives cannot be the same for this type of installation."));
             return false;
         }
@@ -288,7 +288,7 @@ void AutoPart::builderGUI(PartMan::Device *drive) noexcept
     const int oldPos = rootPercent.value().toInt();
     rootPercent.setEnabled(true);
     homePercent.setEnabled(true);
-    QDialog dialog(gui.boxMain);
+    QDialog dialog(host.dialogParent());
     QFormLayout layout(&dialog);
     dialog.setWindowTitle(tr("Layout Builder"));
 

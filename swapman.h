@@ -21,7 +21,7 @@
 
 #include <QObject>
 #include <optional>
-#include "ui_meinstall.h"
+#include "wizardhost.h"
 #include "ui/formpage.h"
 
 class SwapMan : public QObject
@@ -30,7 +30,7 @@ class SwapMan : public QObject
     class MProcess &proc;
     class Core &core;
     class PartMan &partman;
-    Ui::MeInstall &gui;
+    WizardHost &host;
     bool checkSwapFileBox = true;
     bool checkZramSwapBox = false;
     ui::FormField swapFile, path, size, reset, hibernate, zram, zramMode, percent, fixedSize;
@@ -48,7 +48,7 @@ class SwapMan : public QObject
     bool configureZRam() const noexcept;
 public:
     SwapMan(class MProcess &mproc, class Core &mcore, class PartMan &pman,
-        Ui::MeInstall &ui, class MIni &appConf, QObject *parent = nullptr) noexcept;
+        WizardHost &host, class MIni &appConf, QObject *parent = nullptr) noexcept;
     void manageConfig(class MSettings &config) noexcept;
     void setupDefaults(bool customLayout = false) noexcept;
     const ui::FormPage &swapPage() const { return page; }

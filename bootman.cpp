@@ -34,9 +34,9 @@
 using namespace Qt::Literals::StringLiterals;
 using ui::FormField;
 
-BootMan::BootMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui,
+BootMan::BootMan(MProcess &mproc, Core &mcore, PartMan &pman, WizardHost &host,
     MIni &appConf, const QCommandLineParser &appArgs, QObject *parent) noexcept
-    : QObject(parent), proc(mproc), core(mcore), gui(ui),
+    : QObject(parent), proc(mproc), core(mcore), host(host),
       installGrub(FormField::checkBox(u"Install"_s, QCoreApplication::translate("MeInstall", "Install GRUB for Linux and Windows"), true)),
       target(FormField::radio(u"TargetType"_s, QCoreApplication::translate("MeInstall", "Location to install on:"),
           {{u"MBR"_s, QCoreApplication::translate("MeInstall", "MBR"), QCoreApplication::translate("MeInstall", "Master Boot Record")},
@@ -72,7 +72,7 @@ BootMan::BootMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui,
 
 void BootMan::manageConfig(MSettings &config) noexcept
 {
-    config.setSection(u"GRUB"_s, gui.widgetStack->widget(Wizard::BOOT));
+    config.setSection(u"GRUB"_s, host.pageWidget(Wizard::BOOT));
     installGrub.manageConfig(config);
     target.manageConfig(config);
     if (target.value() != "ESP"_L1) location.manageConfig(config);

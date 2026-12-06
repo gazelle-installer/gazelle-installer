@@ -14,6 +14,8 @@
 #include <QTreeWidget>
 #include <cstdio>
 
+#include "bootman.h"
+#include "crypto.h"
 #include "minstall.h"
 #include "msettings.h"
 #include "ui/context.h"
@@ -95,6 +97,36 @@ static void checkPageEditors(const MInstall &window, QStackedWidget *stack)
             if (page->banner ? !qobject_cast<QLabel *>(editor) : !qobject_cast<QTextBrowser *>(editor))
                 qFatal("Unexpected document widget on '%s'", qPrintable(page->title));
         }
+    }
+}
+
+// Exercise module configuration without constructing the installer dialog.
+static void checkBootHost(MIni &defaults, const QCommandLineParser &parser)
+{
+    struct Host : WizardHost {
+        QWidget *boot;
+        explicit Host(QWidget *page) : boot(page) {}
+        QWidget *dialogParent() const override { return nullptr; }
+        QWidget *pageWidget(int step) const override { return step == Step::BOOT ? boot : nullptr; }
+        bool exchangeBusy(bool) override { qFatal("Unexpected busy scope during configuration"); }
+    };
+
+    QWidget page;
+    Host host(&page);
+    MProcess proc;
+    Core core(proc);
+    Crypto crypto(proc);
+    PartMan parts(proc, core, host, crypto, defaults, parser);
+    BootMan boot(proc, core, parts, host, defaults, parser);
+    ui::QtForm view(boot.bootPage(), &page);
+    writeFixture("bad-boot.conf", "[GRUB]\nTargetType=unknown\n");
+    MSettings config("bad-boot.conf", false);
+    boot.manageConfig(config);
+    if (config.good || !MSettings::isBadWidget(&page)) qFatal("Boot page was not marked");
+    const auto radios = view.findChildren<QRadioButton *>();
+    if (radios.isEmpty()) qFatal("Missing boot target editors");
+    for (auto *radio : radios) {
+        if (radio->styleSheet() != MSettings::badWidgetStyle()) qFatal("Boot target was not highlighted");
     }
 }
 
@@ -280,6 +312,7 @@ int main(int argc, char **argv)
     {
         QList<int> visited;
         MIni defaults({}, MIni::ReadOnly);
+        if (!tui && mode == "regular") checkBootHost(defaults, parser);
         MInstall window(defaults, parser, temp.filePath("settings.conf"));
         if (!tui) {
             window.show();
@@ -288,7 +321,17 @@ int main(int argc, char **argv)
         auto *stack = window.findChild<QStackedWidget *>("widgetStack");
         const auto names = Wizard::pageNames();
         if (!stack || stack->count() != names.size()) qFatal("Incomplete wizard page registration");
+        WizardHost &host = window;
+        auto *mainBox = window.findChild<QWidget *>("boxMain");
+        if (!mainBox || host.dialogParent() != (tui ? nullptr : mainBox)) qFatal("Incorrect dialog parent");
+        {
+            WizardHost::BusyScope outer(host);
+            { WizardHost::BusyScope inner(host); }
+            if (mainBox->isEnabled()) qFatal("Nested busy scope released the outer lock");
+        }
+        if (!mainBox->isEnabled()) qFatal("Busy scope did not restore the wizard");
         for (int i = 0; i < names.size(); ++i) {
+            if (host.pageWidget(i) != stack->widget(i)) qFatal("Incorrect config anchor at step %d", i);
             auto name = names.at(i);
             name[0] = name[0].toUpper();
             if (stack->widget(i)->objectName() != "page" + name)

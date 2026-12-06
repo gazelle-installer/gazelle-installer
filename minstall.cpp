@@ -608,6 +608,23 @@ void MInstall::installForm(int step, RegisteredForm &form)
     gui.widgetStack->insertWidget(step, widget);
 }
 
+QWidget *MInstall::dialogParent() const
+{
+    return ui::Context::isGUI() ? gui.boxMain : nullptr;
+}
+
+QWidget *MInstall::pageWidget(int step) const
+{
+    return gui.widgetStack->widget(step);
+}
+
+bool MInstall::exchangeBusy(bool busy)
+{
+    const bool wasBusy = gui.boxMain->testAttribute(Qt::WA_ForceDisabled);
+    gui.boxMain->setEnabled(!busy);
+    return wasBusy;
+}
+
 const ui::FormPage *MInstall::pageDefinition(int step) const
 {
     const auto it = forms.constFind(step);
@@ -675,14 +692,14 @@ void MInstall::startup()
             checkmd5 = new CheckMD5(proc, splashText, this);
         }
 
-        partman = new PartMan(proc, core, gui, *crypto, appConf, appArgs, this);
+        partman = new PartMan(proc, core, *this, *crypto, appConf, appArgs, this);
         base = new Base(proc, core, *partman, appConf, appArgs);
-        bootman = new BootMan(proc, core, *partman, gui, appConf, appArgs, this);
-        swapman = new SwapMan(proc, core, *partman, gui, appConf, this);
-        autopart = new AutoPart(proc, core, partman, gui, appConf, this);
+        bootman = new BootMan(proc, core, *partman, *this, appConf, appArgs, this);
+        swapman = new SwapMan(proc, core, *partman, *this, appConf, this);
+        autopart = new AutoPart(proc, core, partman, *this, appConf, this);
         connect(autopart, &AutoPart::swapRequested, swapman, &SwapMan::selectSwapFile);
         partman->autopart = autopart;
-        replacer = new Replacer(proc, partman, gui, *crypto, appConf);
+        replacer = new Replacer(proc, partman, *this, *crypto, appConf);
         connect(replacer, &Replacer::scanningChanged, this, [this](bool busy) {
             if (currentPageIndex != Step::REPLACE) return;
             if (ui::Context::isGUI()) {
@@ -700,7 +717,7 @@ void MInstall::startup()
 
     setupkeyboardbutton();
 
-    oobe = new Oobe(proc, core, gui, appConf, oem, modeOOBE, pretend, this);
+    oobe = new Oobe(proc, core, *this, appConf, oem, modeOOBE, pretend, this);
     connect(oobe, &Oobe::servicesRequested, this, [this] { gotoPage(Step::SERVICES); });
     registerPages();
 

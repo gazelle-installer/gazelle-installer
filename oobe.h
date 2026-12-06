@@ -24,7 +24,7 @@
 
 #include <QObject>
 #include <QStringList>
-#include "ui_meinstall.h"
+#include "wizardhost.h"
 #include "src/ui/formpage.h"
 
 class Oobe : public QObject
@@ -32,7 +32,7 @@ class Oobe : public QObject
     Q_OBJECT
 public:
     bool haveSnapshotUserAccounts = false;
-    Oobe(class MProcess &mproc, class Core &mcore, Ui::MeInstall &ui,
+    Oobe(class MProcess &mproc, class Core &mcore, WizardHost &host,
         class MIni &appConf, bool oem, bool modeOOBE, bool pretend, QObject *parent = nullptr);
     void manageConfig(class MSettings &config) noexcept;
     void enable() const;
@@ -53,7 +53,7 @@ signals:
 private:
     class MProcess &proc;
     class Core &core;
-    Ui::MeInstall &gui;
+    WizardHost &host;
     ui::FormField computerName;
     ui::FormField domain;
     ui::FormField samba;

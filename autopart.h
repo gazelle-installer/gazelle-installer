@@ -21,7 +21,7 @@
 
 #include <QObject>
 #include <QStringList>
-#include "ui_meinstall.h"
+#include "wizardhost.h"
 #include "partman.h"
 
 class AutoPart : public QObject
@@ -29,7 +29,7 @@ class AutoPart : public QObject
     Q_OBJECT
     class MProcess &proc;
     class Core &core;
-    class Ui::MeInstall &gui;
+    WizardHost &host;
     class PartMan *partman;
     ui::FormField mode, dual, system, home, encrypt, rootPercent, homePercent;
     ui::FormPage page;
@@ -53,7 +53,7 @@ signals:
     void swapRequested(bool enabled, bool hibernate);
 public:
     AutoPart(class MProcess &mproc, class Core &mcore, class PartMan *pman,
-        Ui::MeInstall &ui, MIni &appConf, QObject *parent = nullptr) noexcept;
+        WizardHost &host, MIni &appConf, QObject *parent = nullptr) noexcept;
     void manageConfig(class MSettings &config) noexcept;
     void scan() noexcept;
     const ui::FormPage &installationPage() const { return page; }

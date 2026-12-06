@@ -23,6 +23,8 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QPushButton>
 #include <QLineEdit>
 #include <QMessageBox>
 #include "ui/qmessagebox.h"
@@ -42,11 +44,11 @@
 using namespace Qt::Literals::StringLiterals;
 using ui::FormField;
 
-Replacer::Replacer(class MProcess &mproc, class PartMan *pman, Ui::MeInstall &ui, Crypto &cman, class MIni &appConf)
+Replacer::Replacer(class MProcess &mproc, class PartMan *pman, WizardHost &host, Crypto &cman, class MIni &appConf)
     : installation(FormField::dropdown({}, QCoreApplication::translate("MeInstall", "Installation"))),
       scanAction(FormField::button({}, QCoreApplication::translate("MeInstall", "Scan for existing installations"), [this] { scan(true, true); })),
       page{QCoreApplication::translate("MeInstall", "Replace an existing installation"), {&installation, &scanAction}},
-      proc(mproc), partman(pman), gui(ui), crypto(cman)
+      proc(mproc), partman(pman), host(host), crypto(cman)
 {
     appConf.setSection(u"Storage"_s);
     installFromRootDevice = appConf.getBoolean(u"InstallFromRootDevice"_s);
@@ -161,7 +163,7 @@ void Replacer::scan(bool full, bool allowUnlock) noexcept
             crypto.close(device);
         }
     } else if (cryptoAny) {
-        ui::QMessageBox::information(ui::Context::isGUI() ? gui.boxMain : nullptr,
+        ui::QMessageBox::information(host.dialogParent(),
             tr("Information"),
             tr("Could not open any of the locked encrypted containers.\n"
                "Possible incorrect password. Press the 'Scan' button to try again with a different password."));
@@ -343,7 +345,7 @@ bool Replacer::promptPass() noexcept
     }
 
     // GUI mode: use QDialog
-    QDialog dialog(gui.boxMain);
+    QDialog dialog(host.dialogParent());
     QFormLayout layout(&dialog);
     dialog.setWindowTitle(tr("Unlock encrypted volumes"));
 
@@ -414,7 +416,7 @@ bool Replacer::openEncrypted(RootBase &base) noexcept
         PartMan::Device *dev = resolveDevSource(crypt.encdev);
         if (dev) {
             if (dev->mapCount == 0 && !crypto.open(dev, cryptoPass)) {
-                ui::QMessageBox::critical(ui::Context::isGUI() ? gui.boxMain : nullptr,
+                ui::QMessageBox::critical(host.dialogParent(),
                     tr("Error"),
                     tr("Cannot unlock encrypted partition: %1").arg(crypt.encdev));
                 return false;
@@ -422,7 +424,7 @@ bool Replacer::openEncrypted(RootBase &base) noexcept
             dev->addToCrypttab = true;
             crypt.device = dev;
         } else {
-            ui::QMessageBox::critical(ui::Context::isGUI() ? gui.boxMain : nullptr,
+            ui::QMessageBox::critical(host.dialogParent(),
                 tr("Error"),
                 tr("Cannot find partition listed in crypttab: %1").arg(crypt.encdev));
             return false;
@@ -443,7 +445,7 @@ void Replacer::closeEncrypted(RootBase &base) noexcept
         }
     }
     if (!failed.isEmpty()) {
-        ui::QMessageBox::warning(ui::Context::isGUI() ? gui.boxMain : nullptr,
+        ui::QMessageBox::warning(host.dialogParent(),
             tr("Warning"),
             tr("Could not re-lock encrypted device(s): %1").arg(failed.join(u", "_s)));
     }

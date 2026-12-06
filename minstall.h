@@ -23,11 +23,12 @@
 #include <QVector>
 #include <functional>
 #include "ui/formpage.h"
+#include "wizardhost.h"
 #include "wizardsteps.h"
 
 namespace ui { class QtForm; class TuiForm; }
 
-class MInstall : public QDialog {
+class MInstall : public QDialog, public WizardHost {
     Q_OBJECT
 protected:
     void changeEvent(QEvent *event) noexcept;
@@ -65,6 +66,10 @@ public:
     bool canGoNext() const noexcept;  // Check if forward navigation is allowed
 
 private:
+    QWidget *dialogParent() const override;
+    QWidget *pageWidget(int step) const override;
+    bool exchangeBusy(bool busy) override;
+
     Ui::MeInstall gui;
     MProcess proc;
     Core core;

@@ -27,7 +27,10 @@
 #include <sys/stat.h>
 #include <QDebug>
 #include <QLocale>
+#include <QApplication>
 #include <QCheckBox>
+#include <QGroupBox>
+#include <QPushButton>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -63,9 +66,9 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-PartMan::PartMan(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, Crypto &cman,
+PartMan::PartMan(MProcess &mproc, Core &mcore, WizardHost &host, Crypto &cman,
     const MIni &appConf, const QCommandLineParser &appArgs, QObject *parent)
-    : QAbstractItemModel(parent), proc(mproc), core(mcore), gui(ui), crypto(cman)
+    : QAbstractItemModel(parent), proc(mproc), core(mcore), host(host), crypto(cman)
 {
     confirmation.title = QCoreApplication::translate("MeInstall", "Installation Confirmation");
     confirmation.nextLabel = QCoreApplication::translate("MInstall", "Start");
@@ -522,7 +525,7 @@ void PartMan::scanSubvolumes(Device *part, const QString &scratch)
 
 bool PartMan::loadConfig(MSettings &config) noexcept
 {
-    config.setSection(u"Storage"_s, gui.widgetStack->widget(Wizard::PARTITIONS));
+    config.setSection(u"Storage"_s, host.pageWidget(Wizard::PARTITIONS));
     for (Device *const drive : root->children) {
         // Check if the drive is to be cleared and formatted.
         size_t partCount = drive->children.size();
@@ -592,7 +595,7 @@ bool PartMan::loadConfig(MSettings &config) noexcept
 }
 void PartMan::saveConfig(MSettings &config) const noexcept
 {
-    config.setSection(u"Storage"_s, gui.widgetStack->widget(Wizard::PARTITIONS));
+    config.setSection(u"Storage"_s, host.pageWidget(Wizard::PARTITIONS));
     for (const Device *const drive : root->children) {
         // Check if the drive is to be cleared and formatted.
         const size_t partCount = drive->children.size();
@@ -736,10 +739,11 @@ void PartMan::treeMenu(const QPoint &)
             if (tree) tree->expand(selIndex);
         } else if (action == actScanSubvols) {
             qApp->setOverrideCursor(Qt::WaitCursor);
-            gui.boxMain->setEnabled(false);
-            scanSubvolumes(seldev);
-            if (tree) tree->expand(selIndex);
-            gui.boxMain->setEnabled(true);
+            {
+                WizardHost::BusyScope busy(host);
+                scanSubvolumes(seldev);
+                if (tree) tree->expand(selIndex);
+            }
             qApp->restoreOverrideCursor();
         }
     } else if (seldev->type == Device::DRIVE) {
@@ -770,9 +774,8 @@ void PartMan::treeMenu(const QPoint &)
             if (autopart) autopart->builderGUI(seldev);
             treeSelChange();
         } else if (action == actReset) {
-            gui.boxMain->setEnabled(false);
+            WizardHost::BusyScope busy(host);
             scan(seldev);
-            gui.boxMain->setEnabled(true);
         }
     } else if (seldev->type == Device::SUBVOLUME) {
         // QAction *actDefault = menu.addAction(tr("Default subvolume"));
@@ -893,9 +896,10 @@ bool PartMan::scanSubvolumesFor(Device *device) noexcept
     if (device->finalFormat() != "btrfs"_L1) return false;
     if (device->willFormat()) return false;
     qApp->setOverrideCursor(Qt::WaitCursor);
-    gui.boxMain->setEnabled(false);
-    scanSubvolumes(device);
-    gui.boxMain->setEnabled(true);
+    {
+        WizardHost::BusyScope busy(host);
+        scanSubvolumes(device);
+    }
     qApp->restoreOverrideCursor();
     return true;
 }
@@ -910,37 +914,39 @@ PartMan::Device *PartMan::selectedDevice() const noexcept
 void PartMan::partReloadClick()
 {
     QGuiApplication::setOverrideCursor(Qt::WaitCursor);
-    gui.boxMain->setEnabled(false);
-    scan();
-    gui.boxMain->setEnabled(true);
+    {
+        WizardHost::BusyScope busy(host);
+        scan();
+    }
     QGuiApplication::restoreOverrideCursor();
 }
 void PartMan::partManRunClick()
 {
-    gui.boxMain->setEnabled(false);
-    // Restore the user's locale so the partition editor opens in their language.
-    QProcessEnvironment env = proc.processEnvironment();
-    env.remove(u"LC_ALL"_s);
-    proc.setProcessEnvironment(env);
-    if (QFile::exists(u"/usr/bin/gparted"_s)) {
-        proc.exec(u"/usr/bin/gparted"_s);
-    } else if (QFile::exists(u"/usr/sbin/gparted"_s)) {
-        proc.exec(u"/usr/sbin/gparted"_s);
-    } else {
-        proc.exec(u"partitionmanager"_s);
+    {
+        WizardHost::BusyScope busy(host);
+        // Restore the user's locale so the partition editor opens in their language.
+        QProcessEnvironment env = proc.processEnvironment();
+        env.remove(u"LC_ALL"_s);
+        proc.setProcessEnvironment(env);
+        if (QFile::exists(u"/usr/bin/gparted"_s)) {
+            proc.exec(u"/usr/bin/gparted"_s);
+        } else if (QFile::exists(u"/usr/sbin/gparted"_s)) {
+            proc.exec(u"/usr/sbin/gparted"_s);
+        } else {
+            proc.exec(u"partitionmanager"_s);
+        }
+        env.insert(u"LC_ALL"_s, u"C.UTF-8"_s);
+        proc.setProcessEnvironment(env);
+        QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+        scan();
     }
-    env.insert(u"LC_ALL"_s, u"C.UTF-8"_s);
-    proc.setProcessEnvironment(env);
-    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
-    scan();
-    gui.boxMain->setEnabled(true);
     QGuiApplication::restoreOverrideCursor();
 }
 
 // Partition menu items
 void PartMan::partMenuUnlock(Device *part)
 {
-    QDialog dialog(gui.boxMain);
+    QDialog dialog(host.dialogParent());
     QFormLayout layout(&dialog);
     dialog.setWindowTitle(tr("Unlock Drive"));
 
@@ -968,21 +974,22 @@ void PartMan::partMenuUnlock(Device *part)
 
     if (dialog.exec() == QDialog::Accepted) {
         qApp->setOverrideCursor(Qt::WaitCursor);
-        gui.boxMain->setEnabled(false);
-        if (crypto.open(part, editPass->text().toUtf8())) {
-            part->usefor.clear();
-            part->addToCrypttab = checkCrypttab->isChecked();
-            notifyChange(part);
-            scanVirtualDevices(true);
-            treeSelChange();
-        } else {
-            QMessageBox msgbox(gui.boxMain);
-            msgbox.setIcon(QMessageBox::Warning);
-            msgbox.setText(tr("Could not unlock device."));
-            msgbox.setInformativeText(tr("Possible incorrect password."));
-            msgbox.exec();
+        {
+            WizardHost::BusyScope busy(host);
+            if (crypto.open(part, editPass->text().toUtf8())) {
+                part->usefor.clear();
+                part->addToCrypttab = checkCrypttab->isChecked();
+                notifyChange(part);
+                scanVirtualDevices(true);
+                treeSelChange();
+            } else {
+                QMessageBox msgbox(host.dialogParent());
+                msgbox.setIcon(QMessageBox::Warning);
+                msgbox.setText(tr("Could not unlock device."));
+                msgbox.setInformativeText(tr("Possible incorrect password."));
+                msgbox.exec();
+            }
         }
-        gui.boxMain->setEnabled(true);
         qApp->restoreOverrideCursor();
     }
 }
@@ -990,23 +997,23 @@ void PartMan::partMenuUnlock(Device *part)
 void PartMan::partMenuLock(Device *volume)
 {
     qApp->setOverrideCursor(QCursor(Qt::WaitCursor));
-    gui.boxMain->setEnabled(false);
     bool ok = false;
-    // Find the associated partition and decrement its reference count if found.
-    Device *origin = volume->origin;
-    if (crypto.close(volume)) {
-        // Notify that the former parent may not have any unlocked children.
-        if (origin) notifyChange(origin);
+    {
+        WizardHost::BusyScope busy(host);
+        // Find the associated partition and decrement its reference count if found.
+        Device *origin = volume->origin;
+        if (crypto.close(volume)) {
+            // Notify that the former parent may not have any unlocked children.
+            if (origin) notifyChange(origin);
+        }
+        // Refresh virtual devices list.
+        scanVirtualDevices(true);
+        treeSelChange();
     }
-    // Refresh virtual devices list.
-    scanVirtualDevices(true);
-    treeSelChange();
-
-    gui.boxMain->setEnabled(true);
     qApp->restoreOverrideCursor();
     // If not OK then a command failed, or trying to close a non-LUKS device.
     if (!ok) {
-        QMessageBox msgbox(gui.boxMain);
+        QMessageBox msgbox(host.dialogParent());
         msgbox.setIcon(QMessageBox::Critical);
         msgbox.setText(tr("Failed to close %1").arg(volume->name));
         msgbox.exec();
@@ -1017,7 +1024,7 @@ bool PartMan::validate(bool automatic, const QString &replacement) noexcept
 {
     auto showError = [&](const QString &text) -> bool {
         if (ui::Context::isGUI()) {
-            QMessageBox msgbox(gui.boxMain);
+            QMessageBox msgbox(host.dialogParent());
             msgbox.setIcon(QMessageBox::Critical);
             msgbox.setText(text);
             msgbox.exec();
@@ -1169,7 +1176,7 @@ bool PartMan::validate(bool automatic, const QString &replacement) noexcept
         // Warning messages
         if (rootdev->willEncrypt() && mounts.count(u"/boot"_s)==0) {
             ui::QMessageBox::StandardButton result = ui::QMessageBox::warning(
-                ui::Context::isGUI() ? gui.boxMain : nullptr,
+                host.dialogParent(),
                 tr("Warning"),
                 tr("Encrypting root without a separate unencrypted boot partition is not supported."
                     "\n\nDo you want to go back and select a boot partition?"),
@@ -1237,7 +1244,7 @@ bool PartMan::confirmSpace() const noexcept
             + "<br/><ul style='margin:0'><li>"_L1 + toosmall.join(u"</li><li>"_s) + "</li></ul><br/>"_L1
             + tr("Are you sure you want to continue?");
         ui::QMessageBox::StandardButton result = ui::QMessageBox::warning(
-            ui::Context::isGUI() ? gui.boxMain : nullptr,
+            host.dialogParent(),
             tr("Warning"),
             text,
             ui::QMessageBox::Yes | ui::QMessageBox::No,
@@ -1262,7 +1269,7 @@ bool PartMan::confirmBootable() const noexcept
         }
         if (msgtext) {
             if (ui::Context::isGUI()) {
-                QMessageBox msgbox(gui.boxMain);
+                QMessageBox msgbox(host.dialogParent());
                 msgbox.setIcon(QMessageBox::Warning);
                 msgbox.setStandardButtons(QMessageBox::Yes|QMessageBox::No);
                 msgbox.setDefaultButton(QMessageBox::No);
@@ -1304,7 +1311,7 @@ bool PartMan::confirmBootable() const noexcept
             " but do not have a BIOS-GRUB partition:") + "\n\n"_L1);
         biosgpt += "\n\n"_L1 + tr("This system may not boot from GPT drives without a BIOS-GRUB partition.");
         if (ui::Context::isGUI()) {
-            QMessageBox msgbox(gui.boxMain);
+            QMessageBox msgbox(host.dialogParent());
             msgbox.setIcon(QMessageBox::Warning);
             msgbox.setStandardButtons(QMessageBox::Yes|QMessageBox::No);
             msgbox.setDefaultButton(QMessageBox::No);
@@ -1369,8 +1376,8 @@ bool PartMan::checkTargetDrivesOK() const
         msg += tr("If unsure, please exit the Installer and run GSmartControl for more information.")
             + "\n\n"_L1 + tr("Do you want to continue?");
         const auto answer = smartFail.isEmpty()
-            ? ui::QMessageBox::warning(gui.boxMain, tr("Warning"), msg, ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::Yes)
-            : ui::QMessageBox::critical(gui.boxMain, tr("Error"), msg, ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No);
+            ? ui::QMessageBox::warning(host.dialogParent(), tr("Warning"), msg, ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::Yes)
+            : ui::QMessageBox::critical(host.dialogParent(), tr("Error"), msg, ui::QMessageBox::Yes | ui::QMessageBox::No, ui::QMessageBox::No);
         return answer == ui::QMessageBox::Yes;
     }
     return true;

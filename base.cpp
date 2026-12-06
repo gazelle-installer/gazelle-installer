@@ -26,6 +26,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QListWidgetItem>
 #include <QRegularExpression>
 #include "mprocess.h"
 #include "core.h"

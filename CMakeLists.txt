@@ -34,7 +34,7 @@ add_library(installer-wizard OBJECT
 	checkmd5.cpp checkmd5.h
 	core.cpp core.h
 	crypto.cpp crypto.h
-	minstall.cpp minstall.h wizardsteps.h
+	minstall.cpp minstall.h wizardhost.h wizardsteps.h
 	mprocess.cpp mprocess.h
 	msettings.cpp msettings.h
 	mtreeview.cpp mtreeview.h

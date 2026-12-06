@@ -33,8 +33,8 @@
 using namespace Qt::Literals::StringLiterals;
 using ui::FormField;
 
-SwapMan::SwapMan(MProcess &mproc, Core &mcore, PartMan &pman, Ui::MeInstall &ui, MIni &appConf, QObject *parent) noexcept
-    : QObject(parent), proc(mproc), core(mcore), partman(pman), gui(ui),
+SwapMan::SwapMan(MProcess &mproc, Core &mcore, PartMan &pman, WizardHost &host, MIni &appConf, QObject *parent) noexcept
+    : QObject(parent), proc(mproc), core(mcore), partman(pman), host(host),
       swapFile(FormField::checkBox(u"Install"_s, QCoreApplication::translate("MeInstall", "Create a swap file"), true)),
       path(FormField::text(u"File"_s, QCoreApplication::translate("MeInstall", "Location:"), u"/swap/swap"_s)),
       size(FormField::number(u"Size"_s, QCoreApplication::translate("MeInstall", "Size:"), 1, 1, 99, u" MB"_s)),
@@ -92,7 +92,7 @@ void SwapMan::updateZram()
 
 void SwapMan::manageConfig(MSettings &config) noexcept
 {
-    config.setSection(u"Swap"_s, gui.widgetStack->widget(Wizard::SWAP));
+    config.setSection(u"Swap"_s, host.pageWidget(Wizard::SWAP));
     QScopedValueRollback guard(loading, !config.isSave());
     page.manageConfig(config);
 }
