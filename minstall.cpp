@@ -228,10 +228,16 @@ bool MInstall::canGoNext() const noexcept
         return false;
     }
 
-    if (currentPageIndex == Step::TIPS || currentPageIndex == Step::END) return false;
-    if (currentPageIndex == Step::CONFIRM && (!partman || !partman->plan.rowCount())) return false;
+    if (currentPageIndex == Step::END) return false;
     const auto form = forms.constFind(currentPageIndex);
-    return form != forms.cend() && !form->tui->inputError().field && !form->page->inputError().field;
+    return form != forms.cend() && pageAllowsNext(currentPageIndex, *form->page);
+}
+
+bool MInstall::pageAllowsNext(int step, const ui::FormPage &page) const
+{
+    if (step == Step::TIPS) return false;
+    if (step == Step::CONFIRM && (!partman || !partman->plan.rowCount())) return false;
+    return !page.validate(ui::Stage::Live).field;
 }
 
 void MInstall::runShutdown(const QString &action) noexcept
@@ -506,7 +512,7 @@ void MInstall::registerPages()
                 bootman->buildBootLists();
                 swapman->setupDefaults(customLayout);
                 loadConfig(2);
-                if (bootman->bootPage().inputError().field || MSettings::isBadWidget(gui.widgetStack->widget(Step::BOOT))) advanced = true;
+                if (bootman->bootPage().validate(ui::Stage::Live).field || MSettings::isBadWidget(gui.widgetStack->widget(Step::BOOT))) advanced = true;
                 return advanced || ui::Context::isTUI() ? Step::BOOT : Step::SWAP;
             }
         }},
@@ -587,14 +593,13 @@ void MInstall::installForm(int step, RegisteredForm &form)
     } else {
         form.gui = new ui::QtForm(*form.page, gui.widgetStack);
         widget = form.gui;
+        auto updateNext = [this, step, page = form.page] {
+            if (currentPageIndex == step) gui.pushNext->setEnabled(pageAllowsNext(step, *page));
+        };
         for (const ui::FormField *field : form.page->fields) {
-            if (form.page->checkInput || !form.page->passwords.isEmpty() || !field->choices.isEmpty() || !field->requiredMessage.isEmpty()) {
-                auto updateNext = [this, step, page = form.page] {
-                    if (currentPageIndex == step) gui.pushNext->setEnabled(!page->inputError().field);
-                };
-                connect(field, &ui::FormField::valueChanged, this, updateNext);
-                connect(field, &ui::FormField::enabledChanged, this, updateNext);
-            }
+            connect(field, &ui::FormField::valueChanged, this, updateNext);
+            connect(field, &ui::FormField::enabledChanged, this, updateNext);
+            connect(field, &ui::FormField::inputInvalidChanged, this, updateNext);
         }
     }
     QString name = Wizard::pageNames().at(step);
@@ -1029,11 +1034,7 @@ int MInstall::showPage(int curr, int next) noexcept
         gui.boxMain->unsetCursor();
     } else if (const auto form = forms.constFind(curr); form != forms.cend()) {
         if (next > curr) {
-            ui::FormError error = form->tui ? form->tui->inputError() : ui::FormError{};
-            if (!error.field) error = form->page->inputError();
-            if (!error.field && form->page->validateForward) {
-                error = form->page->validateForward(automatic);
-            }
+            const ui::FormError error = form->page->validate(ui::Stage::Forward, automatic);
             if (error.field) {
                 if (form->tui) {
                     form->tui->showError(error);
@@ -1067,11 +1068,10 @@ void MInstall::pageDisplayed(int next) noexcept
     const auto form = forms.constFind(next);
     if (form != forms.cend()) {
         if (next != Step::SPLASH || phase <= PH_READY) gui.textHelp->setText(form->page->help);
-        enableNext = !form->page->inputError().field;
+        enableNext = pageAllowsNext(next, *form->page);
     }
     switch (next) {
     case Step::CONFIRM: // Confirmation and review.
-        enableNext = partman && partman->plan.rowCount() > 0;
         if (!automatic) {
             core.sleep(500, true); // Prevent accidentally skipping the confirmation.
         }
@@ -1083,10 +1083,6 @@ void MInstall::pageDisplayed(int next) noexcept
 
     case Step::SWAP:
         enableBack = advanced;
-        break;
-
-    case Step::TIPS:
-        enableNext = false;
         break;
 
     case Step::END:

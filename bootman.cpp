@@ -181,7 +181,7 @@ void BootMan::install(const QStringList &cmdextra, bool replacementMode)
     const bool haveEsp = espdev && espdev->flags.sysEFI;
     const bool fallbackToMbr = replacementMode && espRequested && !haveEsp;
     const bool useEsp = espRequested && haveEsp;
-    if (installGrub.value().toBool() && (page.inputError().field || (espRequested && !haveEsp && !fallbackToMbr))) throw sect.failMessage();
+    if (installGrub.value().toBool() && (page.validate(ui::Stage::Live).field || (espRequested && !haveEsp && !fallbackToMbr))) throw sect.failMessage();
     if (fallbackToMbr) {
         target.setValue(u"MBR"_s);
         if (location.value().toString().isEmpty()) throw sect.failMessage();

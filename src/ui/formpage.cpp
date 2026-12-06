@@ -61,6 +61,17 @@ void FormField::setRange(int low, int high)
     emit rangeChanged();
 }
 
+void FormField::updateNumberInput(const QString &text)
+{
+    Q_ASSERT(kind == Kind::Number);
+    bool ok = false;
+    const int number = text.toInt(&ok);
+    const bool invalid = !ok || number < minimum || number > maximum;
+    if (invalidInput == invalid) return;
+    invalidInput = invalid;
+    emit inputInvalidChanged(invalid);
+}
+
 void FormField::setLabel(const QString &text)
 {
     if (text == label) return;
@@ -116,8 +127,14 @@ void PasswordFields::load(MSettings &config)
     repeat.setValue(password.value());
 }
 
-FormError FormPage::inputError() const
+FormError FormPage::validate(Stage stage, bool automatic) const
 {
+    for (const FormField *field : fields) {
+        if (field->enabled && field->inputInvalid()) {
+            return {field, QCoreApplication::translate("TuiForm", "Enter a number between %1 and %2.")
+                .arg(field->minimum).arg(field->maximum), {}};
+        }
+    }
     if (auto *field = missingChoice()) {
         return {field, QCoreApplication::translate("MInstall", "Please select an option to continue."), {}};
     }
@@ -128,7 +145,10 @@ FormError FormPage::inputError() const
     for (const auto *pair : passwords) {
         if (auto error = pair->error(); error.field) return error;
     }
-    return checkInput ? checkInput() : FormError{};
+    if (checkInput) {
+        if (auto error = checkInput(); error.field) return error;
+    }
+    return stage == Stage::Forward && validateForward ? validateForward(automatic) : FormError{};
 }
 
 const FormField *FormPage::missingChoice() const

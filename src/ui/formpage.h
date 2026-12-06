@@ -10,6 +10,8 @@ class QAbstractItemModel;
 
 namespace ui {
 
+enum class Stage { Live, Forward };
+
 struct FormChoice {
     QString value;
     QString label;
@@ -45,6 +47,8 @@ public:
     QString suffix;
     bool slider = false;
     void setRange(int low, int high);
+    void updateNumberInput(const QString &text);
+    bool inputInvalid() const { return invalidInput; }
     QString label;
     void setLabel(const QString &text);
     const QString placeholder;
@@ -67,6 +71,7 @@ signals:
     void enabledChanged(bool enabled);
     void optionsChanged();
     void rangeChanged();
+    void inputInvalidChanged(bool invalid);
     void descriptionChanged(const QString &description);
     void labelChanged(const QString &label);
     void configErrorChanged(bool invalid);
@@ -84,6 +89,7 @@ private:
     FormField(Kind kind, const QString &configKey, const QString &label, QVariant initial, Options options);
     QVariant current;
     bool configError = false;
+    bool invalidInput = false;
 };
 
 struct FormError {
@@ -122,7 +128,7 @@ struct FormPage {
     const FormField *initialFocus = nullptr;
     const FormField *missingChoice() const;
     std::function<FormError()> checkInput{};
-    FormError inputError() const;
+    FormError validate(Stage stage, bool automatic = false) const;
     std::function<FormError(bool automatic)> validateForward{};
 
     void manageConfig(MSettings &config) const;

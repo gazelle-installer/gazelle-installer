@@ -142,6 +142,107 @@ static void checkFieldConfig()
         qFatal("Invalid config handling or load-only password changed");
 }
 
+static void checkValidationStages()
+{
+    using ui::FormField;
+    using ui::Stage;
+    auto number = FormField::number({}, {}, 2, 1, 5, {});
+    auto radio = FormField::radio({}, {}, {{"a", "A"}});
+    auto text = FormField::text({}, {});
+    text.requiredMessage = "Required";
+    ui::PasswordFields pair("Pass", {}, {}, 1, 8);
+    ui::FormPage page{{}, {&text, &pair.password, &pair.repeat, &radio, &number}};
+    page.passwords = {&pair};
+    bool customError = true;
+    QList<bool> confirmations;
+    page.checkInput = [&] { return customError ? ui::FormError{&text, "Custom", {}} : ui::FormError{}; };
+    page.validateForward = [&](bool automatic) {
+        confirmations.append(automatic);
+        return ui::FormError{&text, "Forward", {}};
+    };
+    auto expectLiveError = [&](const FormField *field, const QString &message) {
+        for (auto stage : {Stage::Live, Stage::Forward}) {
+            const auto error = page.validate(stage);
+            if (error.field != field || error.message != message || !confirmations.isEmpty())
+                qFatal("Unexpected validation result while expecting '%s'", qPrintable(message));
+        }
+    };
+    number.updateNumberInput("20");
+    expectLiveError(&number, "Enter a number between 1 and 5.");
+    number.setEnabled(false);
+    expectLiveError(&radio, "Please select an option to continue.");
+    number.setEnabled(true);
+    number.updateNumberInput("2");
+    radio.setValue(QStringLiteral("a"));
+    expectLiveError(&text, "Required");
+    text.setValue(QStringLiteral("filled"));
+    expectLiveError(&pair.password, "Passwords must match and not be empty.");
+    pair.password.setValue(QStringLiteral("test"));
+    pair.repeat.setValue(pair.password.value());
+    expectLiveError(&text, "Custom");
+    customError = false;
+    if (page.validate(Stage::Live).field || !confirmations.isEmpty()) qFatal("Live ran forward validation");
+    for (bool automatic : {false, true}) {
+        const auto error = page.validate(Stage::Forward, automatic);
+        if (error.field != &text || error.message != "Forward") qFatal("Forward validation was skipped");
+    }
+    if (confirmations != QList<bool>{false, true}) qFatal("Incorrect automatic flag");
+}
+
+static ui::FormField *findField(const MInstall &window, Step step, const QString &configKey)
+{
+    const auto *page = window.pageDefinition(step);
+    for (auto *field : page->fields) {
+        if (field->configKey == configKey) return field;
+    }
+    qFatal("Missing field '%s' on step %d", qPrintable(configKey), int(step));
+}
+
+static void checkQtLiveNext(MInstall &window)
+{
+    window.gotoPage(Step::SWAP); // Back from Network.
+    window.gotoPage(Step::INSTALLATION);
+    if (window.getCurrentPage() != Step::INSTALLATION) qFatal("Expected installation page");
+    auto *next = window.findChild<QPushButton *>("pushNext");
+    auto *number = findField(window, Step::INSTALLATION, "RootPortion");
+    number->setEnabled(true);
+    if (!next->isEnabled()) qFatal("Expected an initially valid installation page");
+    number->updateNumberInput("bad");
+    if (next->isEnabled()) qFatal("Qt Next did not react to a numeric field without other rules");
+    number->updateNumberInput(number->value().toString());
+    if (!next->isEnabled()) qFatal("Correcting the numeric field did not enable Qt Next");
+}
+
+static void checkPendingSwapSize(MInstall &window)
+{
+    auto *size = findField(window, Step::SWAP, "Size");
+    // The test has no target disks. Enable just the numeric editor independently of the swap path.
+    size->setEnabled(true);
+    size->setRange(1, 5);
+    size->setValue(2);
+    window.handleInput('\t');
+    window.renderCurrentPage();
+    window.handleInput(KEY_BACKSPACE);
+    window.handleInput('9');
+    if (window.canGoNext() || !size->inputInvalid() || size->value().toInt() != 2)
+        qFatal("Out-of-range Swap input should block Next and keep the committed size");
+    window.advanceTui();
+    if (window.getCurrentPage() != Step::SWAP) qFatal("Advanced with invalid Swap input");
+    // A changed range can accept the pending text without another keystroke.
+    size->setRange(1, 30);
+    if (!window.canGoNext() || size->inputInvalid() || size->value().toInt() != 9)
+        qFatal("Widening the range did not commit the displayed Swap size");
+    size->setRange(1, 5);
+    if (!window.canGoNext() || size->value().toInt() != 5) qFatal("Narrowing the range did not clamp the size");
+    window.handleInput('9');
+    if (window.canGoNext()) qFatal("Expected an invalid edit before leaving Swap");
+    size->setEnabled(false);
+    window.advanceTui();
+    if (window.getCurrentPage() != Step::NETWORK || size->inputInvalid()) qFatal("Leaving Swap did not discard pending input");
+    window.handleInput(MInstall::TUI_KEY_ALT_LEFT);
+    if (window.getCurrentPage() != Step::SWAP || !window.canGoNext()) qFatal("Could not return to Swap");
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -198,6 +299,7 @@ int main(int argc, char **argv)
             checkPageTitles(stack);
             checkPageEditors(window, stack);
             checkFieldConfig();
+            checkValidationStages();
         }
 
         auto expect = [&](Step step) {
@@ -220,6 +322,7 @@ int main(int argc, char **argv)
 
         const Step start = mode == "oobe" ? Step::TERMS : Step::SWAP;
         expect(start);
+        if (tui && mode == "regular") checkPendingSwapSize(window);
         QObject::connect(stack, &QStackedWidget::currentChanged, &window, [&](int page) { visited << page; });
         next();
         if (mode == "oem") {
@@ -261,6 +364,7 @@ int main(int argc, char **argv)
             }
             back();
             expect(Step::NETWORK);
+            if (!tui && mode == "regular") checkQtLiveNext(window);
         }
     }
     if (screen) {

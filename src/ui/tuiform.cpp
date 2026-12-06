@@ -89,12 +89,20 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
                 edit->setMaxLength(field->passwordLimit);
             }
             edit->setPlaceholderText(field->placeholder);
-            connect(edit, &qtui::TLineEdit::textEdited, field, [field](const QString &text) {
-                if (field->kind != FormField::Kind::Number) { field->setValue(text); return; }
-                bool ok = false;
-                const int number = text.toInt(&ok);
-                if (ok && number >= field->minimum && number <= field->maximum) field->setValue(number);
-            });
+            if (field->kind == FormField::Kind::Number) {
+                // Both a programmatic edit and a range change can make pending text valid again.
+                connect(edit, &qtui::TLineEdit::textChanged, field, &FormField::updateNumberInput);
+                connect(field, &FormField::rangeChanged, edit, [field, edit] {
+                    const bool wasInvalid = field->inputInvalid();
+                    field->updateNumberInput(edit->text());
+                    if (wasInvalid && !field->inputInvalid()) field->setValue(edit->text().toInt());
+                });
+                connect(edit, &qtui::TLineEdit::textEdited, field, [field](const QString &text) {
+                    if (!field->inputInvalid()) field->setValue(text.toInt());
+                });
+            } else {
+                connect(edit, &qtui::TLineEdit::textEdited, field, &FormField::setValue);
+            }
             connect(field, &FormField::valueChanged, edit, [edit](const QVariant &value) {
                 edit->setText(value.toString());
             });
@@ -236,25 +244,13 @@ bool TuiForm::editingText() const
     return focused >= 0 && rows[focused].edit;
 }
 
-FormError TuiForm::inputError() const
-{
-    for (const Row &row : rows) {
-        if (!row.edit || !row.enabled() || row.field->kind != FormField::Kind::Number) continue;
-        bool ok = false;
-        const int n = row.edit->text().toInt(&ok);
-        if (!ok || n < row.field->minimum || n > row.field->maximum)
-            return {row.field, QCoreApplication::translate("TuiForm", "Enter a number between %1 and %2.")
-                .arg(row.field->minimum).arg(row.field->maximum), {}};
-    }
-    return {};
-}
-
 void TuiForm::leave()
 {
     clearError();
     documentOffset = 0;
     if (popupOpen()) rows[focused].combo->hidePopup();
     for (const Row &row : rows) {
+        // Resyncing the edit also clears its pending error through textChanged.
         if (row.edit && row.field->kind == FormField::Kind::Number) row.edit->setText(row.field->value().toString());
     }
 }

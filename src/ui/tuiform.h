@@ -21,7 +21,6 @@ public:
     virtual void handleMouse(int y, int x, int state = 0);
     virtual bool editingText() const;
     bool popupOpen() const;
-    FormError inputError() const;
     virtual bool handleControlKey(int key);
     void showError(const FormError &error);
     virtual void leave();

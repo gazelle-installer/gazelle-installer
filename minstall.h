@@ -130,6 +130,7 @@ private:
     ui::FormPage splashPage{}, termsPage{}, tipsPage{}, endPage{};
     void setupInstallerPages();
     void installForm(int step, RegisteredForm &form);
+    bool pageAllowsNext(int step, const ui::FormPage &page) const;
     bool preserveHome();
     void registerPages();
     ui::TuiForm *terminalForm(int step) const;
