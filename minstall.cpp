@@ -82,24 +82,7 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-enum Step {
-    SPLASH,
-    TERMS,
-    INSTALLATION,
-    REPLACE,
-    PARTITIONS,
-    ENCRYPTION,
-    CONFIRM,
-    BOOT,
-    SWAP,
-    SERVICES,
-    NETWORK,
-    LOCALIZATION,
-    USER_ACCOUNTS,
-    OLD_HOME,
-    TIPS,
-    END
-};
+using Wizard::Step;
 
 MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cfgfile, QWidget *parent) noexcept
     : QDialog(parent, Qt::Window), proc(this), core(proc), appConf(acfg), appArgs(args), configFile(cfgfile)
@@ -176,7 +159,6 @@ MInstall::MInstall(MIni &acfg, const QCommandLineParser &args, const QString &cf
         setupPageBootTUI();
         setupPageSwapTUI();
         setupPageLocalizationTUI();
-        setupPageServicesTUI();
         setupPageUserAccountsTUI();
         setupPageOldHomeTUI();
         setupPageTipsTUI();
@@ -287,10 +269,8 @@ bool MInstall::tuiWantsEsc() const noexcept
     if (currentPageIndex == Step::SWAP) {
         return (tui_focusSwap == 1 || tui_focusSwap == 2 || tui_focusSwap == 6 || tui_focusSwap == 8);
     }
-    if (currentPageIndex == Step::NETWORK) {
-        return networkTui && networkTui->editingText();
-    }
-    if (currentPageIndex == Step::USER_ACCOUNTS) {
+    if (auto *form = terminalForm(currentPageIndex)) return form->editingText();
+    if (currentPageIndex == Step::USER) {
         return (tui_focusUserAccounts == 0 || tui_focusUserAccounts == 1 || tui_focusUserAccounts == 2
             || tui_focusUserAccounts == 4 || tui_focusUserAccounts == 5);
     }
@@ -337,7 +317,7 @@ bool MInstall::canGoNext() const noexcept
         // Can't proceed during installation
         return false;
 
-    case Step::USER_ACCOUNTS:
+    case Step::USER:
         // Check password validation
         if (oobe) {
             // In TUI mode, check if passwords are valid
@@ -364,7 +344,7 @@ bool MInstall::canGoNext() const noexcept
         }
         return true;
 
-    case Step::OLD_HOME:
+    case Step::OLDHOME:
         // Check if an old home option is selected
         if (gui.radioOldHomeUse && gui.radioOldHomeUse->isChecked()) {
             return true;
@@ -522,7 +502,52 @@ MInstall::~MInstall() {
     if (throbber) delete throbber;
 }
 
-// meant to be run after the installer becomes visible
+void MInstall::registerPages()
+{
+    forms = {
+        {Step::SERVICES, {
+            .page = &oobe->servicesPage(),
+            .onEnter = [this] { oobe->beginServiceSelection(); },
+            .onLeave = [this](int next) {
+                if (next < Step::SERVICES) oobe->cancelServiceSelection();
+                return Step::LOCALIZATION;
+            }
+        }},
+        {Step::NETWORK, {
+            .page = &oobe->networkPage(),
+            .validate = [this] { return oobe->validateNetwork(); },
+            .onLeave = [this](int next) -> int {
+                if (next < Step::NETWORK) return modeOOBE ? Step::TERMS : Step::SWAP;
+                return next;
+            }
+        }}
+    };
+
+    // Insert forms in wizard order among the pages that still come from Designer.
+    for (auto it = forms.begin(); it != forms.end(); ++it) {
+        QWidget *widget;
+        if (ui::Context::isTUI()) {
+            it->tui = new ui::TuiForm(*it->page, this);
+            widget = new QWidget(gui.widgetStack);
+        } else {
+            it->gui = new ui::QtForm(*it->page, gui.widgetStack);
+            widget = it->gui;
+        }
+        QString name = Wizard::pageNames().at(it.key());
+        name[0] = name[0].toUpper();
+        widget->setObjectName(u"page"_s + name);
+        gui.widgetStack->insertWidget(it.key(), widget);
+    }
+    Q_ASSERT(gui.widgetStack->count() == Step::END + 1);
+}
+
+ui::TuiForm *MInstall::terminalForm(int step) const
+{
+    const auto it = forms.constFind(step);
+    return it == forms.cend() ? nullptr : it->tui;
+}
+
+// Called after the installer becomes visible.
 void MInstall::startup()
 {
     proc.log(__PRETTY_FUNCTION__, MProcess::LOG_MARKER);
@@ -623,12 +648,7 @@ void MInstall::startup()
     connect(gui.pushSetKeyboard, &QPushButton::clicked, this, &MInstall::runKeyboardSetup);
 
     oobe = new Oobe(proc, core, gui, appConf, oem, modeOOBE, this);
-    if (ui::Context::isTUI()) {
-        networkTui = new ui::TuiForm(oobe->networkPage(), this);
-    } else {
-        networkGui = new ui::QtForm(oobe->networkPage(), gui.pageNetwork);
-        gui.networkLayout->addWidget(networkGui);
-    }
+    registerPages();
 
     if (modeOOBE) loadConfig(2);
     else {
@@ -654,7 +674,6 @@ void MInstall::startup()
         // Override with whatever is in the config.
         loadConfig(1);
     }
-    oobe->stashServices(true);
 
     gui.textCopyright->setPlainText(tr("%1 is an independent Linux distribution based on Debian Stable.\n\n"
         "%1 uses some components from MEPIS Linux which are released under an Apache free license."
@@ -667,7 +686,14 @@ void MInstall::startup()
         checkmd5 = nullptr;
     }
 
-    gotoPage(Step::TERMS);
+    int firstPage = Step::TERMS;
+    if (pretend && appArgs.isSet(u"test-page"_s)) {
+        const int requested = Wizard::pageNames().indexOf(appArgs.value(u"test-page"_s).toLower());
+        if (requested >= 0 && !(modeOOBE && requested > Step::TERMS && requested < Step::SERVICES)) {
+            firstPage = requested;
+        }
+    }
+    gotoPage(firstPage);
 }
 
 // turn auto-mount off and on
@@ -997,6 +1023,24 @@ int MInstall::showPage(int curr, int next) noexcept
             throbber = nullptr;
         }
         gui.boxMain->unsetCursor();
+    } else if (const auto form = forms.constFind(curr); form != forms.cend()) {
+        if (next > curr && form->validate) {
+            const ui::FormError error = form->validate();
+            if (error.field) {
+                if (form->tui) {
+                    form->tui->showError(error);
+                } else {
+                    nextFocus = form->gui->editorFor(error.field);
+                    QMessageBox msgbox(this);
+                    msgbox.setIcon(QMessageBox::Critical);
+                    msgbox.setText(error.message);
+                    msgbox.setInformativeText(error.detail);
+                    msgbox.exec();
+                }
+                return curr;
+            }
+        }
+        return form->onLeave ? form->onLeave(next) : next;
     } else if (curr == Step::TERMS && next > curr) {
         if (modeOOBE) return Step::NETWORK;
     } else if (curr == Step::INSTALLATION && next > curr) {
@@ -1143,31 +1187,11 @@ int MInstall::showPage(int curr, int next) noexcept
         return next;
     } else if (curr == Step::SWAP && next > curr) {
         return oem ? Step::TIPS : Step::NETWORK;
-    } else if (curr == Step::NETWORK) {
-        if (next > curr) {
-            if (!oobe) return curr;
-            const ui::FormError error = oobe->validateNetwork();
-            if (error.field) {
-                if (networkTui) {
-                    networkTui->showError(error);
-                } else {
-                    nextFocus = networkGui->editorFor(error.field);
-                    QMessageBox msgbox(this);
-                    msgbox.setIcon(QMessageBox::Critical);
-                    msgbox.setText(error.message);
-                    msgbox.setInformativeText(error.detail);
-                    msgbox.exec();
-                }
-                return curr;
-            }
-        } else { // Backward
-            return modeOOBE ? Step::TERMS : Step::SWAP;
-        }
     } else if (curr == Step::LOCALIZATION && next > curr) {
         if (!pretend && oobe->haveSnapshotUserAccounts) {
             return Step::TIPS; // Skip pageUserAccounts and pageOldHome
         }
-    } else if (curr == Step::USER_ACCOUNTS && next > curr) {
+    } else if (curr == Step::USER && next > curr) {
         if (ui::Context::isGUI() && oobe) {
             nextFocus = oobe->validateUserInfo(automatic);
             if (nextFocus) return curr;
@@ -1177,7 +1201,7 @@ int MInstall::showPage(int curr, int next) noexcept
         if (!haveOldHome) return Step::TIPS; // Skip pageOldHome
         const QString &str = tr("The home directory for %1 already exists.");
         gui.labelOldHome->setText(str.arg(gui.textUserName->text()));
-    } else if (curr == Step::OLD_HOME && next < curr) { // Backward
+    } else if (curr == Step::OLDHOME && next < curr) { // Backward
         if (!pretend && oobe && oobe->haveSnapshotUserAccounts) {
             return Step::LOCALIZATION; // Skip pageUserAccounts and pageOldHome
         }
@@ -1189,11 +1213,8 @@ int MInstall::showPage(int curr, int next) noexcept
             if (!pretend && oobe && oobe->haveSnapshotUserAccounts) {
                 return Step::LOCALIZATION;
             }
-            return Step::USER_ACCOUNTS;
+            return Step::USER;
         }
-    } else if (curr == Step::SERVICES) { // Backward or forward
-        oobe->stashServices(next > curr);
-        return Step::LOCALIZATION; // The page that called pageServices
     }
     return next;
 }
@@ -1215,6 +1236,8 @@ void MInstall::pageDisplayed(int next) noexcept
 
     // GUI-specific help text and widget updates
     if (ui::Context::isGUI()) {
+    const auto form = forms.constFind(next);
+    if (form != forms.cend()) gui.textHelp->setText(form->page->help);
     switch (next) {
     case Step::SPLASH:
         if (phase > PH_READY) break;
@@ -1394,22 +1417,6 @@ void MInstall::pageDisplayed(int next) noexcept
         enableBack = advanced;
         break;
 
-    case Step::SERVICES:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Common Services to Enable") + "</b><br/>"
-            + tr("Select any of these common services that you might need with your system configuration"
-                " and the services will be started automatically when you start %1.").arg(PROJECTNAME) + "</p>"_L1);
-        break;
-
-    case Step::NETWORK:
-        gui.textHelp->setText("<p><b>"_L1 + tr("Computer Identity") + "</b><br/>"
-            + tr("The computer name is a common unique name which will identify your computer if it is on a network.")
-            + tr("The computer domain is unlikely to be used unless your ISP or local network requires it.") + "</p>"_L1
-            "<p>"_L1 + tr("The computer and domain names can contain only alphanumeric characters, dots, hyphens. "
-                "They cannot contain blank spaces, start or end with hyphens.") + "</p>"_L1
-            "<p>"_L1 + tr("The SaMBa Server needs to be activated if you want to use it to share some of your directories or printer "
-                "with a local computer that is running MS-Windows or Mac OSX.") + "</p>"_L1);
-        break;
-
     case Step::LOCALIZATION:
         gui.textHelp->setText("<p><b>"_L1 + tr("Localization Defaults") + "</b><br/>"_L1
             + tr("Set the default locale. This will apply unless they are overridden later by the user.") + "</p>"_L1
@@ -1424,7 +1431,7 @@ void MInstall::pageDisplayed(int next) noexcept
                 " Make sure you know what you are doing!"));
         break;
 
-    case Step::USER_ACCOUNTS:
+    case Step::USER:
         if (!ui::Context::isTUI()) {
             gui.textHelp->setText("<p><b>"_L1 + tr("Default User Login") + "</b><br/>"_L1
             + tr("Please enter the name for a new (default) user account that you will use on a daily basis."
@@ -1448,7 +1455,7 @@ void MInstall::pageDisplayed(int next) noexcept
         }
         break;
 
-    case Step::OLD_HOME:
+    case Step::OLDHOME:
         gui.textHelp->setText("<p><b>"_L1 + tr("Old Home Directory") + "</b><br/>"_L1
             + tr("A home directory already exists for the user name you have chosen."
                 " This screen allows you to choose what happens to this directory.") + "</p>"_L1
@@ -1523,11 +1530,13 @@ void MInstall::gotoPage(int next) noexcept
     int curr = ui::Context::isGUI() ? gui.widgetStack->currentIndex() : currentPageIndex;
     next = showPage(curr, next);
 
-    if (ui::Context::isTUI() && oobe && !configurationLoaded
-        && (next == Step::NETWORK || next == Step::LOCALIZATION)) {
+    if (oobe && !configurationLoaded && next >= Step::SERVICES && next <= Step::LOCALIZATION) {
         loadConfig(2);
     }
-    if (networkTui && curr != next) networkTui->clearError();
+    if (auto *form = terminalForm(curr); form && curr != next) form->clearError();
+
+    const auto form = forms.constFind(next);
+    if (curr != next && form != forms.cend() && form->onEnter) form->onEnter();
 
     // Track current page for TUI rendering
     currentPageIndex = next;
@@ -1583,9 +1592,9 @@ void MInstall::gotoPage(int next) noexcept
         } else if (next == Step::CONFIRM) {
             isize.setWidth(0);
             gui.pushNext->setText(tr("Start"));
-        } else if (next == Step::SERVICES){
+        } else if (form != forms.cend() && !form->page->nextLabel.isEmpty()) {
             isize.setWidth(0);
-            gui.pushNext->setText(tr("OK"));
+            gui.pushNext->setText(form->page->nextLabel);
         } else {
             gui.pushNext->setText(tr("Next"));
         }
@@ -2242,30 +2251,6 @@ void MInstall::setupPageLocalizationTUI() noexcept
     tui_focusLocalization = 0;
 }
 
-void MInstall::setupPageServicesTUI() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    qInfo() << "Setting up TUI widgets for pageServices...";
-
-    // Title label
-    tui_labelServicesTitle = new ui::QLabel();
-    tui_labelServicesTitle->setPosition(2, 2);
-    tui_labelServicesTitle->setText(gui.boxServices->title());
-    tui_labelServicesTitle->show();
-
-    // Info label
-    tui_labelServicesInfo = new ui::QLabel();
-    tui_labelServicesInfo->setPosition(4, 2);
-    tui_labelServicesInfo->setText(tr("System services will be configured with default settings.\n"
-        "You can modify service settings after installation\n"
-        "using your system's service manager.\n\n"
-        "Press ENTER to continue."));
-    tui_labelServicesInfo->show();
-}
-
 void MInstall::setupPageReplaceTUI() noexcept
 {
     if (!ui::Context::isTUI()) {
@@ -2498,61 +2483,6 @@ void MInstall::syncSwapTuiFromGui() noexcept
     if (tui_labelZramRecPercent) tui_labelZramRecPercent->setEnabled(zramEnabled && zramPercent);
     if (tui_textZramSize) tui_textZramSize->setEnabled(zramEnabled && zramSize);
     if (tui_labelZramRecSize) tui_labelZramRecSize->setEnabled(zramEnabled && zramSize);
-}
-
-void MInstall::buildServicesTui() noexcept
-{
-    if (tui_servicesBuilt) {
-        return;
-    }
-
-    if (gui.treeServices->topLevelItemCount() == 0) {
-        return;
-    }
-
-    int row = 6;
-    for (int i = 0; i < gui.treeServices->topLevelItemCount(); ++i) {
-        QTreeWidgetItem *parent = gui.treeServices->topLevelItem(i);
-        if (!parent) {
-            continue;
-        }
-        auto *category = new ui::QLabel();
-        category->setPosition(row, 2);
-        category->setText(parent->text(0));
-        category->show();
-        tui_serviceCategoryLabels.append(category);
-        row += 1;
-
-        for (int j = 0; j < parent->childCount(); ++j) {
-            QTreeWidgetItem *child = parent->child(j);
-            if (!child) {
-                continue;
-            }
-            auto *checkbox = new ui::QCheckBox();
-            const QString label = child->text(0) + u" - "_s + child->text(1);
-            checkbox->setText(label);
-            checkbox->setPosition(row, 4);
-            checkbox->setChecked(child->checkState(0) == Qt::Checked);
-            checkbox->show();
-            tui_serviceItems.append({checkbox, child, row});
-            row += 1;
-        }
-    }
-
-    tui_servicesBuilt = true;
-    tui_focusServices = 0;
-}
-
-void MInstall::syncServicesTuiFromGui() noexcept
-{
-    if (!tui_servicesBuilt) {
-        return;
-    }
-    for (auto &item : tui_serviceItems) {
-        if (item.checkbox && item.item) {
-            item.checkbox->setChecked(item.item->checkState(0) == Qt::Checked);
-        }
-    }
 }
 
 void MInstall::setupPageEncryptionTUI() noexcept
@@ -3229,6 +3159,8 @@ void MInstall::renderPageLocalization() noexcept
         }
     }
 
+    mvaddstr(13, 2, tr("F2: Service settings").toUtf8().constData());
+
     // Instructions
     mvprintw(14, 2, "TAB/UP/DOWN: navigate | SPACE: expand | ENTER: select/continue");
 
@@ -3251,48 +3183,6 @@ void MInstall::renderPageLocalization() noexcept
             tuiWidget->renderPopup();
         }
     }
-}
-
-void MInstall::renderPageServices() noexcept
-{
-    if (!ui::Context::isTUI()) {
-        return;
-    }
-
-    buildServicesTui();
-    syncServicesTuiFromGui();
-
-    // Render title
-    if (tui_labelServicesTitle) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelServicesTitle->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    for (auto *label : tui_serviceCategoryLabels) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(label->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-    for (const auto &item : tui_serviceItems) {
-        if (item.checkbox) {
-            auto* tuiWidget = dynamic_cast<qtui::TCheckBox*>(item.checkbox->tuiWidget());
-            if (tuiWidget) {
-                tuiWidget->render();
-            }
-        }
-    }
-
-    if (tui_serviceItems.isEmpty() && tui_labelServicesInfo) {
-        auto* tuiWidget = dynamic_cast<qtui::TLabel*>(tui_labelServicesInfo->tuiWidget());
-        if (tuiWidget) {
-            tuiWidget->render();
-        }
-    }
-
-    mvprintw(22, 2, "UP/DOWN: navigate | SPACE: toggle | ENTER: continue");
 }
 
 void MInstall::renderPageReplace() noexcept
@@ -4184,6 +4074,10 @@ void MInstall::renderCurrentPage() noexcept
     }
 
     // Render based on current page
+    if (auto *form = terminalForm(currentPageIndex)) {
+        form->render();
+        return;
+    }
     if (currentPageIndex == Step::SPLASH) {
         renderPageSplash();
     } else if (currentPageIndex == Step::TERMS) {
@@ -4202,15 +4096,11 @@ void MInstall::renderCurrentPage() noexcept
         renderPageBoot();
     } else if (currentPageIndex == Step::SWAP) {
         renderPageSwap();
-    } else if (currentPageIndex == Step::NETWORK) {
-        if (networkTui) networkTui->render();
     } else if (currentPageIndex == Step::LOCALIZATION) {
         renderPageLocalization();
-    } else if (currentPageIndex == Step::SERVICES) {
-        renderPageServices();
-    } else if (currentPageIndex == Step::USER_ACCOUNTS) {
+    } else if (currentPageIndex == Step::USER) {
         renderPageUserAccounts();
-    } else if (currentPageIndex == Step::OLD_HOME) {
+    } else if (currentPageIndex == Step::OLDHOME) {
         renderPageOldHome();
     } else if (currentPageIndex == Step::TIPS) {
         renderPageTips();
@@ -4228,6 +4118,16 @@ void MInstall::handleInput(int key) noexcept
     }
 
     // Handle input based on current page
+    if (auto *form = terminalForm(currentPageIndex)) {
+        if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !form->editingText())) {
+            gotoPage(currentPageIndex - 1);
+        } else if (key == '\n' || key == KEY_ENTER) {
+            gotoPage(currentPageIndex + 1);
+        } else {
+            form->handleKey(key);
+        }
+        return;
+    }
     if (currentPageIndex == Step::END) {
         // pageEnd has only checkbox (label is not interactive)
         // Space or Enter to toggle checkbox
@@ -5177,7 +5077,7 @@ void MInstall::handleInput(int key) noexcept
             return;
         }
         if (key == '\n' || key == KEY_ENTER) {
-            gotoPage(Step::SERVICES);
+            gotoPage(currentPageIndex + 1);
             return;
         }
 
@@ -5248,15 +5148,6 @@ void MInstall::handleInput(int key) noexcept
 
         ensureFocus();
         applyFocus();
-    } else if (currentPageIndex == Step::NETWORK) {
-        if (!networkTui) return;
-        if (key == TUI_KEY_ALT_LEFT || (key == KEY_BACKSPACE && !networkTui->editingText())) {
-            gotoPage(currentPageIndex - 1);
-        } else if (key == '\n' || key == KEY_ENTER) {
-            gotoPage(currentPageIndex + 1);
-        } else {
-            networkTui->handleKey(key);
-        }
     } else if (currentPageIndex == Step::LOCALIZATION) {
         // pageLocalization: TAB to switch controls, UP/DOWN to select items
         qtui::TComboBox* combos[3] = {nullptr, nullptr, nullptr};
@@ -5321,6 +5212,10 @@ void MInstall::handleInput(int key) noexcept
         const bool comboFocused = (tui_focusLocalization <= 2 && combos[tui_focusLocalization]);
         const bool comboPopupVisible = comboFocused && combos[tui_focusLocalization]->isPopupVisible();
 
+        if (key == KEY_F(2) && !comboPopupVisible) {
+            gotoPage(Step::SERVICES);
+            return;
+        }
         if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
             gotoPage(currentPageIndex - 1);
             return;
@@ -5380,63 +5275,7 @@ void MInstall::handleInput(int key) noexcept
         if (localClock) localClock->setFocus(tui_focusLocalization == 3);
         if (radios[0]) radios[0]->setFocus(tui_focusLocalization == 4);
         if (radios[1]) radios[1]->setFocus(tui_focusLocalization == 5);
-    } else if (currentPageIndex == Step::SERVICES) {
-        buildServicesTui();
-        syncServicesTuiFromGui();
-
-        if (tui_serviceItems.isEmpty()) {
-            if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
-                gotoPage(Step::LOCALIZATION);
-            } else if (key == '\n' || key == KEY_ENTER) {
-                gotoPage(currentPageIndex + 1);
-            }
-            return;
-        }
-
-        auto isFocusable = [&](int index) -> bool {
-            return index >= 0 && index < tui_serviceItems.size();
-        };
-
-        auto moveFocus = [&](int delta) {
-            int idx = tui_focusServices;
-            for (int i = 0; i < tui_serviceItems.size(); ++i) {
-                idx = (idx + delta + tui_serviceItems.size()) % tui_serviceItems.size();
-                if (isFocusable(idx)) {
-                    tui_focusServices = idx;
-                    break;
-                }
-            }
-        };
-
-        if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
-            gotoPage(Step::LOCALIZATION);
-        } else if (key == KEY_UP) {
-            moveFocus(-1);
-        } else if (key == KEY_DOWN || key == '\t') {
-            moveFocus(1);
-        } else if (key == ' ') {
-            auto &entry = tui_serviceItems[tui_focusServices];
-            if (entry.checkbox && entry.item) {
-                auto* checkbox = dynamic_cast<qtui::TCheckBox*>(entry.checkbox->tuiWidget());
-                if (checkbox) {
-                    checkbox->toggle();
-                    entry.item->setCheckState(0, checkbox->isChecked() ? Qt::Checked : Qt::Unchecked);
-                }
-            }
-        } else if (key == '\n' || key == KEY_ENTER) {
-            gotoPage(currentPageIndex + 1);
-        }
-
-        for (int i = 0; i < tui_serviceItems.size(); ++i) {
-            auto &entry = tui_serviceItems[i];
-            if (entry.checkbox) {
-                auto* checkbox = dynamic_cast<qtui::TCheckBox*>(entry.checkbox->tuiWidget());
-                if (checkbox) {
-                    checkbox->setFocus(i == tui_focusServices);
-                }
-            }
-        }
-    } else if (currentPageIndex == Step::USER_ACCOUNTS) {
+    } else if (currentPageIndex == Step::USER) {
         qtui::TLineEdit* edits[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
         qtui::TCheckBox* rootCheck = nullptr;
         qtui::TCheckBox* autoLogin = nullptr;
@@ -5649,7 +5488,7 @@ void MInstall::handleInput(int key) noexcept
         if (autoLogin) autoLogin->setFocus(tui_focusUserAccounts == 6);
         if (saveDesktop) saveDesktop->setFocus(tui_focusUserAccounts == 7);
         if (copyLiveUsb) copyLiveUsb->setFocus(tui_focusUserAccounts == 8);
-    } else if (currentPageIndex == Step::OLD_HOME) {
+    } else if (currentPageIndex == Step::OLDHOME) {
         // pageOldHome: UP/DOWN to navigate, SPACE to select
         qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
 
@@ -5668,7 +5507,7 @@ void MInstall::handleInput(int key) noexcept
         }
 
         if (key == TUI_KEY_ALT_LEFT || key == KEY_BACKSPACE) {
-            gotoPage(Step::USER_ACCOUNTS);
+            gotoPage(Step::USER);
             return;
         } else if (key == KEY_UP && tui_focusOldHome > 0) {
             tui_focusOldHome--;
@@ -5746,6 +5585,10 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         return;
     }
 
+    if (auto *form = terminalForm(currentPageIndex)) {
+        form->handleMouse(mouseY, mouseX);
+        return;
+    }
     if (currentPageIndex == Step::END) {
         if (tui_checkExitReboot) {
             auto* checkbox = dynamic_cast<qtui::TCheckBox*>(tui_checkExitReboot->tuiWidget());
@@ -6067,8 +5910,6 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         }
 
         applyFocus();
-    } else if (currentPageIndex == Step::NETWORK) {
-        if (networkTui) networkTui->handleMouse(mouseY, mouseX);
     } else if (currentPageIndex == Step::LOCALIZATION) {
         qtui::TComboBox* combos[3] = {nullptr, nullptr, nullptr};
         qtui::TCheckBox* localClock = nullptr;
@@ -6132,29 +5973,6 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         if (localClock) localClock->setFocus(tui_focusLocalization == 3);
         if (radios[0]) radios[0]->setFocus(tui_focusLocalization == 4);
         if (radios[1]) radios[1]->setFocus(tui_focusLocalization == 5);
-    } else if (currentPageIndex == Step::SERVICES) {
-        buildServicesTui();
-        syncServicesTuiFromGui();
-        for (int i = 0; i < tui_serviceItems.size(); ++i) {
-            auto &entry = tui_serviceItems[i];
-            if (entry.checkbox && entry.checkbox->tuiWidget()) {
-                auto* checkbox = dynamic_cast<qtui::TCheckBox*>(entry.checkbox->tuiWidget());
-                if (checkbox && checkbox->handleMouse(mouseY, mouseX)) {
-                    tui_focusServices = i;
-                    entry.item->setCheckState(0, checkbox->isChecked() ? Qt::Checked : Qt::Unchecked);
-                    break;
-                }
-            }
-        }
-        for (int i = 0; i < tui_serviceItems.size(); ++i) {
-            auto &entry = tui_serviceItems[i];
-            if (entry.checkbox) {
-                auto* checkbox = dynamic_cast<qtui::TCheckBox*>(entry.checkbox->tuiWidget());
-                if (checkbox) {
-                    checkbox->setFocus(i == tui_focusServices);
-                }
-            }
-        }
     } else if (currentPageIndex == Step::BOOT) {
         qtui::TCheckBox* bootInstall = tui_checkBootInstall
             ? dynamic_cast<qtui::TCheckBox*>(tui_checkBootInstall->tuiWidget())
@@ -6204,7 +6022,7 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         if (radios[2]) radios[2]->setFocus(tui_focusBootField == 3);
         if (comboBoot) comboBoot->setFocus(tui_focusBootField == 4);
         if (hostSpecific) hostSpecific->setFocus(tui_focusBootField == 5);
-    } else if (currentPageIndex == Step::USER_ACCOUNTS) {
+    } else if (currentPageIndex == Step::USER) {
         qtui::TLineEdit* edits[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
         qtui::TCheckBox* rootCheck = nullptr;
         qtui::TCheckBox* autoLogin = nullptr;
@@ -6278,7 +6096,7 @@ void MInstall::handleMouse(int mouseY, int mouseX, int mouseState) noexcept
         if (autoLogin) autoLogin->setFocus(tui_focusUserAccounts == 6);
         if (saveDesktop) saveDesktop->setFocus(tui_focusUserAccounts == 7);
         if (copyLiveUsb) copyLiveUsb->setFocus(tui_focusUserAccounts == 8);
-    } else if (currentPageIndex == Step::OLD_HOME) {
+    } else if (currentPageIndex == Step::OLDHOME) {
         qtui::TRadioButton* radios[3] = {nullptr, nullptr, nullptr};
 
         if (tui_radioOldHomeUse) {

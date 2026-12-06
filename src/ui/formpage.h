@@ -18,6 +18,8 @@ public:
     const QString key;
     const QString label;
     const QString placeholder;
+    QString group;
+    QString description;
     bool enabled = true;
     bool isCheckBox() const { return current.metaType().id() == QMetaType::Bool; }
     const QVariant &value() const { return current; }
@@ -33,6 +35,10 @@ private:
 struct FormPage {
     QString title;
     QList<FormField *> fields;
+    QString help{};
+    QStringList checkListColumns{};
+    QString emptyMessage{};
+    QString nextLabel{};
 
     void manageConfig(MSettings &config) const;
 };

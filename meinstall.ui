@@ -1287,46 +1287,6 @@ QSlider::handle:horizontal:disabled {
            </item>
           </layout>
          </widget>
-         <widget class="QGroupBox" name="boxServices">
-          <property name="title">
-           <string>Common Services to Enable</string>
-          </property>
-          <layout class="QVBoxLayout">
-           <item>
-            <widget class="QTreeWidget" name="treeServices">
-             <property name="alternatingRowColors">
-              <bool>true</bool>
-             </property>
-             <column>
-              <property name="text">
-               <string>Service</string>
-              </property>
-             </column>
-             <column>
-              <property name="text">
-               <string>Description</string>
-              </property>
-             </column>
-            </widget>
-           </item>
-          </layout>
-         </widget>
-         <widget class="QWidget" name="pageNetwork">
-          <layout class="QVBoxLayout" name="networkLayout">
-           <property name="leftMargin">
-            <number>0</number>
-           </property>
-           <property name="topMargin">
-            <number>0</number>
-           </property>
-           <property name="rightMargin">
-            <number>0</number>
-           </property>
-           <property name="bottomMargin">
-            <number>0</number>
-           </property>
-          </layout>
-         </widget>
          <widget class="QWidget" name="pageLocalization">
           <layout class="QVBoxLayout">
            <property name="leftMargin">
@@ -2025,7 +1985,6 @@ QSlider::handle:horizontal:disabled {
   <tabstop>checkCopyLiveUsb</tabstop>
   <tabstop>textReminders</tabstop>
   <tabstop>textCopyright</tabstop>
-  <tabstop>treeServices</tabstop>
   <tabstop>textTips</tabstop>
   <tabstop>tabsMain</tabstop>
   <tabstop>pushClose</tabstop>

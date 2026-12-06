@@ -39,7 +39,7 @@ qt_add_executable(minstall
 	checkmd5.cpp checkmd5.h
 	core.cpp core.h
 	crypto.cpp crypto.h
-	minstall.cpp minstall.h
+	minstall.cpp minstall.h wizardsteps.h
 	mprocess.cpp mprocess.h
 	msettings.cpp msettings.h
 	mtreeview.cpp mtreeview.h

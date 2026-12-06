@@ -6,10 +6,14 @@
 namespace ui {
 
 TuiForm::TuiForm(const FormPage &page, QObject *parent)
-    : QObject(parent), title(page.title)
+    : QObject(parent), title(page.title), emptyMessage(page.emptyMessage)
 {
+    int line = 0;
     for (FormField *field : page.fields) {
-        Row row{field};
+        const bool startsGroup = !field->group.isEmpty() && (rows.isEmpty() || field->group != rows.last().field->group);
+        if (startsGroup) ++line;
+        Row row{field, line, startsGroup};
+        line += page.checkListColumns.isEmpty() ? 2 : 1;
         if (field->isCheckBox()) {
             auto *check = new qtui::TCheckBox(field->label);
             check->setParent(this);
@@ -38,7 +42,7 @@ TuiForm::TuiForm(const FormPage &page, QObject *parent)
     moveFocus(1);
 }
 
-void TuiForm::render() const
+void TuiForm::render()
 {
     mvaddstr(2, 2, title.toUtf8().constData());
     int labelWidth = 0;
@@ -46,9 +50,26 @@ void TuiForm::render() const
         if (row.edit) labelWidth = qMax(labelWidth, int(row.field->label.size()));
     }
     const int column = qMin(4 + labelWidth, qMax(4, COLS / 2));
-    int y = 4;
-    for (int i = 0; i < rows.size(); ++i, y += 2) {
-        const Row &row = rows[i];
+    constexpr int firstRow = 4;
+    const int lastRow = LINES - 3;
+    if (rows.isEmpty()) mvaddstr(firstRow, 2, emptyMessage.toUtf8().constData());
+    if (focused >= 0) {
+        const int focusLine = rows[focused].line;
+        const int visibleLines = qMax(1, lastRow - firstRow + 1);
+        if (focusLine < scroll) scroll = focusLine;
+        if (focusLine >= scroll + visibleLines) scroll = focusLine - visibleLines + 1;
+        if (focused == 0 && focusLine < visibleLines) scroll = 0;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        Row &row = rows[i];
+        const int y = firstRow + row.line - scroll;
+        if (row.startsGroup && y - 1 >= firstRow && y - 1 <= lastRow) {
+            attron(A_BOLD);
+            mvaddstr(y - 1, 2, row.field->group.toUtf8().constData());
+            attroff(A_BOLD);
+        }
+        row.visible = y >= firstRow && y <= lastRow;
+        if (!row.visible) continue;
         if (!row.field->enabled) attron(A_DIM);
         if (row.edit) {
             mvaddstr(y, 2, row.field->label.left(column - 3).toUtf8().constData());
@@ -57,13 +78,20 @@ void TuiForm::render() const
             row.edit->setFocus(i == focused);
             row.edit->render();
         } else {
-            row.check->setPosition(y, 2);
+            const int x = row.field->group.isEmpty() ? 2 : 4;
+            QString label = row.field->label;
+            if (!row.field->description.isEmpty()) label += QStringLiteral(" - ") + row.field->description;
+            row.check->setText(label.left(qMax(0, COLS - x - 5)));
+            row.check->setPosition(y, x);
             row.check->setFocus(i == focused);
             row.check->render();
         }
         if (!row.field->enabled) attroff(A_DIM);
     }
-    if (!message.isEmpty()) mvaddstr(y, 2, message.toUtf8().constData());
+    if (!message.isEmpty()) {
+        const int errorRow = rows.isEmpty() ? firstRow : firstRow + rows.last().line - scroll + 2;
+        mvaddstr(qMin(LINES - 2, errorRow), 2, message.toUtf8().constData());
+    }
     if (editingText()) rows[focused].edit->showCursor();
     else curs_set(0);
 }
@@ -99,6 +127,7 @@ void TuiForm::handleMouse(int y, int x)
 {
     for (int i = 0; i < rows.size(); ++i) {
         const Row &row = rows[i];
+        if (!row.visible) continue;
         if (row.edit ? row.edit->handleMouse(y, x) : row.check->handleMouse(y, x)) {
             focused = i;
             clearError();

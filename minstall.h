@@ -19,7 +19,11 @@
 #include "mprocess.h"
 #include "core.h"
 #include "partman.h"
+#include <QMap>
 #include <QVector>
+#include <functional>
+#include "ui/formpage.h"
+#include "wizardsteps.h"
 
 // Forward declare UI wrapper classes for TUI support
 namespace ui { class QCheckBox; }
@@ -31,7 +35,6 @@ namespace ui { class QSlider; class QtForm; class TuiForm; }
 namespace qtui { class TButtonGroup; }
 namespace qtui { class TPushButton; }
 namespace qtui { class TLineEdit; }
-class QTreeWidgetItem;
 
 class MInstall : public QDialog {
     Q_OBJECT
@@ -89,7 +92,6 @@ private:
     int tui_focusSwap = 0;
     int tui_focusLocalization = 0;
     int tui_focusUserAccounts = 0;
-    int tui_focusServices = 0;
     int tui_focusOldHome = 0;
     enum Phase {
         PH_STARTUP = -1, // Must be less than Ready. -1 for log cosmetics.
@@ -187,8 +189,17 @@ private:
     class ui::QLabel *tui_labelTipsInfo = nullptr;
     class ui::QCheckBox *tui_checkTipsReboot = nullptr;
 
-    ui::QtForm *networkGui = nullptr;
-    ui::TuiForm *networkTui = nullptr;
+    struct RegisteredForm {
+        const ui::FormPage *page;
+        std::function<ui::FormError()> validate{};
+        std::function<void()> onEnter{};
+        std::function<int(int)> onLeave{};
+        ui::QtForm *gui = nullptr;
+        ui::TuiForm *tui = nullptr;
+    };
+    QMap<int, RegisteredForm> forms;
+    void registerPages();
+    ui::TuiForm *terminalForm(int step) const;
 
     // TUI wrapper widgets for pageBoot
     class ui::QLabel *tui_labelBootTitle = nullptr;
@@ -214,18 +225,6 @@ private:
     class ui::QRadioButton *tui_radioClock24 = nullptr;
     class ui::QRadioButton *tui_radioClock12 = nullptr;
     qtui::TButtonGroup *tui_clockButtonGroup = nullptr;
-
-    // TUI wrapper widgets for pageServices
-    class ui::QLabel *tui_labelServicesTitle = nullptr;
-    class ui::QLabel *tui_labelServicesInfo = nullptr;
-    QVector<ui::QLabel*> tui_serviceCategoryLabels;
-    struct TuiServiceItem {
-        class ui::QCheckBox *checkbox = nullptr;
-        QTreeWidgetItem *item = nullptr;
-        int row = 0;
-    };
-    QVector<TuiServiceItem> tui_serviceItems;
-    bool tui_servicesBuilt = false;
 
     // TUI wrapper widgets for pageReplace
     class ui::QLabel *tui_labelReplaceTitle = nullptr;
@@ -344,15 +343,12 @@ private:
     void setupPageTipsTUI() noexcept;
     void setupPageBootTUI() noexcept;
     void setupPageLocalizationTUI() noexcept;
-    void setupPageServicesTUI() noexcept;
     void setupPageReplaceTUI() noexcept;
     void setupPagePartitionsTUI() noexcept;
     void setupPageSwapTUI() noexcept;
     void setupPageEncryptionTUI() noexcept;
     void syncInstallationTuiFromGui() noexcept;
     void syncSwapTuiFromGui() noexcept;
-    void buildServicesTui() noexcept;
-    void syncServicesTuiFromGui() noexcept;
     void renderPageEnd() noexcept;
     void renderPageTerms() noexcept;
     void renderPageSplash() noexcept;
@@ -363,7 +359,6 @@ private:
     void renderPageTips() noexcept;
     void renderPageBoot() noexcept;
     void renderPageLocalization() noexcept;
-    void renderPageServices() noexcept;
     void renderPageReplace() noexcept;
     void renderPagePartitions() noexcept;
     void renderPageSwap() noexcept;

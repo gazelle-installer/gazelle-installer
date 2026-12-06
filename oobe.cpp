@@ -158,6 +158,16 @@ Oobe::Oobe(MProcess &mproc, Core &mcore, Ui::MeInstall &ui, MIni &appConf, bool 
     haveSamba = (val.compare("installed"_L1, Qt::CaseInsensitive) == 0);
 
     buildServiceList(appConf);
+    services.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Common Services to Enable") + "</b><br/>"
+            + QCoreApplication::translate("MInstall", "Select any of these common services that you might need with your system configuration"
+                " and the services will be started automatically when you start %1.").arg(appConf.getString(u"Name"_s)) + "</p>"_L1;
+    network.help = "<p><b>"_L1 + QCoreApplication::translate("MInstall", "Computer Identity") + "</b><br/>"
+            + QCoreApplication::translate("MInstall", "The computer name is a common unique name which will identify your computer if it is on a network.")
+            + QCoreApplication::translate("MInstall", "The computer domain is unlikely to be used unless your ISP or local network requires it.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The computer and domain names can contain only alphanumeric characters, dots, hyphens. "
+                "They cannot contain blank spaces, start or end with hyphens.") + "</p>"_L1
+            "<p>"_L1 + QCoreApplication::translate("MInstall", "The SaMBa Server needs to be activated if you want to use it to share some of your directories or printer "
+                "with a local computer that is running MS-Windows or Mac OSX.") + "</p>"_L1;
 
     // Current user details
     curUser = getlogin();
@@ -208,23 +218,11 @@ void Oobe::manageConfig(MSettings &config) const noexcept
 {
     const bool save = config.isSave();
     // Services page
-    config.setSection(u"Services"_s, gui.boxServices);
-    QTreeWidgetItemIterator it(gui.treeServices);
-    while (*it) {
-        if ((*it)->parent() != nullptr) {
-            const QString &itext = (*it)->text(0);
-            const bool checkval = ((*it)->checkState(0) == Qt::Checked);
-            if (save) config.setBoolean(itext, checkval);
-            else {
-                const bool val = config.getBoolean(itext, checkval);
-                (*it)->setCheckState(0, val ? Qt::Checked : Qt::Unchecked);
-            }
-        }
-        ++it;
-    }
+    config.setSection(u"Services"_s, nullptr);
+    services.manageConfig(config);
 
     // Network page
-    config.setSection(u"Network"_s, gui.pageNetwork);
+    config.setSection(u"Network"_s, nullptr);
     network.manageConfig(config);
 
     // Localization page
@@ -274,7 +272,6 @@ void Oobe::enable() const
 {
     MProcess::Section sect(proc);
     sect.setRoot("/mnt/antiX");
-    QTreeWidgetItemIterator it(gui.treeServices);
 
     //check for systemd service file
     if (QFileInfo::exists(u"/usr/share/gazelle-installer/service/oobe.service"_s)){
@@ -299,11 +296,8 @@ void Oobe::process() const
         MProcess::Section sect(proc);
         if (!online) sect.setRoot("/mnt/antiX");
 
-        QTreeWidgetItemIterator it(gui.treeServices);
-        for (; *it; ++it) {
-            if ((*it)->parent()) {
-                core.setService((*it)->text(0), (*it)->checkState(0) == Qt::Checked);
-            }
+        for (const ui::FormField *service : services.fields) {
+            core.setService(service->key, service->value().toBool());
         }
         if (haveSamba) {
             const bool enable = samba.value().toBool();
@@ -355,6 +349,13 @@ void Oobe::buildServiceList(MIni &appconf) noexcept
 {
     MIni services_desc(u"/usr/share/gazelle-installer-data/services.list"_s, MIni::ReadOnly);
 
+    services.title = QCoreApplication::translate("MeInstall", "Common Services to Enable");
+    services.checkListColumns = {QCoreApplication::translate("MeInstall", "Service"),
+        QCoreApplication::translate("MeInstall", "Description")};
+    services.nextLabel = QCoreApplication::translate("MInstall", "OK");
+    services.emptyMessage = tr("No configurable services were found.");
+    QStringList categories;
+    QHash<QString, QList<ui::FormField *>> groups;
     appconf.setSection(u"Services"_s);
     for (const QStringList &keys = appconf.getKeys(); const QString &service : keys) {
         const QString &lang = QLocale::system().bcp47Name().toLower();
@@ -373,36 +374,30 @@ void Oobe::buildServiceList(MIni &appconf) noexcept
             || QFile::exists("/lib/systemd/system/"_L1 + service + ".service"_L1)
             || QFile::exists("/etc/systemd/system/"_L1 + service + ".service"_L1);
         if (hasService) {
-            QList<QTreeWidgetItem *> found_items = gui.treeServices->findItems(category, Qt::MatchExactly, 0);
-            QTreeWidgetItem *parent;
-            if (found_items.size() == 0) { // add top item if no top items found
-                parent = new QTreeWidgetItem(gui.treeServices);
-                parent->setFirstColumnSpanned(true);
-                parent->setText(0, category);
-            } else {
-                parent = found_items.last();
-            }
-            QTreeWidgetItem *item = new QTreeWidgetItem(parent);
-            item->setText(0, service);
-            item->setText(1, description);
-            item->setCheckState(0, appconf.getBoolean(service) ? Qt::Checked : Qt::Unchecked);
+            auto *field = new ui::FormField(service, service, appconf.getBoolean(service));
+            field->setParent(this);
+            field->group = category;
+            field->description = description;
+            if (!groups.contains(category)) categories.append(category);
+            groups[category].append(field);
         }
     }
     appconf.setSection();
-
-    gui.treeServices->expandAll();
-    gui.treeServices->resizeColumnToContents(0);
+    for (const QString &category : categories) services.fields.append(groups.value(category));
 }
 
-void Oobe::stashServices(bool save) const noexcept
+void Oobe::beginServiceSelection()
 {
-    QTreeWidgetItemIterator it(gui.treeServices);
-    while (*it) {
-        if ((*it)->parent() != nullptr) {
-            // Use an invisible column as a service check state cache.
-            (*it)->setCheckState(save?2:0, (*it)->checkState(save?0:2));
-        }
-        ++it;
+    serviceSelectionOnEntry.clear();
+    for (const ui::FormField *field : services.fields) {
+        serviceSelectionOnEntry.insert(field->key, field->value().toBool());
+    }
+}
+
+void Oobe::cancelServiceSelection()
+{
+    for (ui::FormField *field : services.fields) {
+        field->setValue(serviceSelectionOnEntry.value(field->key));
     }
 }
 

@@ -29,6 +29,28 @@ Development Notes
 -----------------
 The installer source code is stored in a version control repository that uses branches.
 
+### Adding a wizard page
+
+Network and Services are defined in the OOBE module. To change one, edit its
+`ui::FormPage` and fields in `oobe.cpp`. Both frontends use the field order,
+labels, and values from that definition. Keep existing config keys stable.
+
+To add a shared page:
+
+1. Define the fields and a `ui::FormPage` in the module that owns the feature.
+   Keep the fields alive for the lifetime of the page. Put defaults, config
+   loading and saving, and any validation in that module.
+2. Add the page to `Wizard::Step` in `wizardsteps.h` at its position in the
+   wizard. Its lowercase identifier becomes its `--test-page` name.
+3. Add an entry to `MInstall::registerPages()` in `minstall.cpp`. An ordinary
+   form needs only `.page`. Network shows how to register a validator, and
+   Services shows entry and exit callbacks for a page with OK/Back semantics.
+   The registry creates the Qt or terminal view and handles input and navigation.
+
+To preview Services, run `minstall --pretend --test-page services` in a desktop
+session or add `--tui` for the terminal. From Localization, use **View** in Qt
+or **F2** in the terminal. Back discards edits made on that visit.
+
 ### Master branch
 The master branch is for the newest installer. Code in this branch is in a working state, and is for the latest stable MX Linux and antiX Linux release.\
 It is not guaranteed to be compatible with an earlier version of MX Linux or antiX Linux, but if you're lucky, it just might work.

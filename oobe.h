@@ -38,7 +38,9 @@ public:
     void manageConfig(class MSettings &config) const noexcept;
     void enable() const;
     void process() const;
-    void stashServices(bool save) const noexcept;
+    const ui::FormPage &servicesPage() const { return services; }
+    void beginServiceSelection();
+    void cancelServiceSelection();
     void setService(const QString &service, bool enabled) const;
     const ui::FormPage &networkPage() const { return network; }
     ui::FormError validateNetwork();
@@ -55,7 +57,9 @@ private:
     ui::FormField domain;
     ui::FormField samba;
     ui::FormField workgroup;
-    const ui::FormPage network;
+    ui::FormPage network;
+    ui::FormPage services;
+    QHash<QString, bool> serviceSelectionOnEntry;
     bool haveSamba = false;
     bool oem = false;
     bool online = false;

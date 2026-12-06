@@ -153,7 +153,7 @@ int main(int argc, char *argv[])
             "Not recommended unless the installation media is guaranteed to be free from errors.")},
         {"tui", QObject::tr("Force TUI (Text User Interface) mode instead of GUI.")},
         {"test-page", QObject::tr("Jump directly to a specific page for testing (use with --pretend).\n"
-            "Page names: splash, terms, installation, partitions, confirm, boot, services, user, end"), QObject::tr("<page-name>")}});
+            "Page names: %1").arg(Wizard::pageNames().join(u", "_s)), QObject::tr("<page-name>")}});
     parser.addPositionalArgument(u"config-file"_s, QObject::tr("Load a configuration file as specified by <config-file>."), u"<config-file>"_s);
     parser.process(a);
     
@@ -276,31 +276,6 @@ int main(int argc, char *argv[])
         startupComplete.store(true);
         spinnerThread.join();
 
-        // Handle --test-page option
-        if (parser.isSet(u"test-page"_s) && parser.isSet(u"pretend"_s)) {
-            QString pageName = parser.value(u"test-page"_s).toLower();
-            int targetPage = -1;
-            if (pageName == u"splash"_s) targetPage = 0;
-            else if (pageName == u"terms"_s) targetPage = 1;
-            else if (pageName == u"installation"_s) targetPage = 2;
-            else if (pageName == u"replace"_s) targetPage = 3;
-            else if (pageName == u"partitions"_s) targetPage = 4;
-            else if (pageName == u"encryption"_s) targetPage = 5;
-            else if (pageName == u"confirm"_s) targetPage = 6;
-            else if (pageName == u"boot"_s) targetPage = 7;
-            else if (pageName == u"swap"_s) targetPage = 8;
-            else if (pageName == u"services"_s) targetPage = 9;
-            else if (pageName == u"network"_s) targetPage = 10;
-            else if (pageName == u"localization"_s) targetPage = 11;
-            else if (pageName == u"user"_s) targetPage = 12;
-            else if (pageName == u"oldhome"_s) targetPage = 13;
-            else if (pageName == u"tips"_s) targetPage = 14;
-            else if (pageName == u"end"_s) targetPage = 15;
-            if (targetPage >= 0) {
-                minstall.gotoPage(targetPage);
-            }
-        }
-
         // TUI event loop
         mousemask(ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION, nullptr);
         init_pair(1, COLOR_WHITE, COLOR_BLUE);
@@ -330,9 +305,9 @@ int main(int argc, char *argv[])
             (void)maxX;
             
             // Show different footer based on page
-            if (minstall.getCurrentPage() == 14) {  // Step::TIPS
+            if (minstall.getCurrentPage() == Wizard::TIPS) {
                 mvprintw(maxY - 1, 0, "Installation in progress - please wait");
-            } else if (minstall.getCurrentPage() == 15) {  // Step::END
+            } else if (minstall.getCurrentPage() == Wizard::END) {
                 // no footer — ENTER: exit hint is shown inline by renderPageEnd
             } else {
                 // Render Previous button (Ctrl-P)
@@ -435,34 +410,6 @@ int main(int argc, char *argv[])
 
     MInstall minstall(appConf, parser, cfgfile);
 
-    // Handle --test-page option for testing
-    if (parser.isSet(u"test-page"_s) && parser.isSet(u"pretend"_s)) {
-        QString pageName = parser.value(u"test-page"_s).toLower();
-        int targetPage = -1;
-        
-        if (pageName == u"splash"_s) targetPage = 0;  // Step::SPLASH
-        else if (pageName == u"terms"_s) targetPage = 1;  // Step::TERMS
-        else if (pageName == u"installation"_s) targetPage = 2;  // Step::INSTALLATION
-        else if (pageName == u"replace"_s) targetPage = 3;  // Step::REPLACE
-        else if (pageName == u"partitions"_s) targetPage = 4;  // Step::PARTITIONS
-        else if (pageName == u"encryption"_s) targetPage = 5;  // Step::ENCRYPTION
-        else if (pageName == u"confirm"_s) targetPage = 6;  // Step::CONFIRM
-        else if (pageName == u"boot"_s) targetPage = 7;  // Step::BOOT
-        else if (pageName == u"swap"_s) targetPage = 8;  // Step::SWAP
-        else if (pageName == u"services"_s) targetPage = 9;  // Step::SERVICES
-        else if (pageName == u"network"_s) targetPage = 10;  // Step::NETWORK
-        else if (pageName == u"localization"_s) targetPage = 11;  // Step::LOCALIZATION
-        else if (pageName == u"user"_s) targetPage = 12;  // Step::USER_ACCOUNTS
-        else if (pageName == u"oldhome"_s) targetPage = 13;  // Step::OLD_HOME
-        else if (pageName == u"tips"_s) targetPage = 14;  // Step::TIPS
-        else if (pageName == u"end"_s) targetPage = 15;  // Step::END
-        
-        if (targetPage >= 0) {
-            qInfo() << "Jumping to test page:" << pageName << "(index" << targetPage << ")";
-            minstall.gotoPage(targetPage);
-        }
-    }
-    
     if (ui::Context::isGUI()) {
         // GUI mode - standard Qt event loop
         const QRect &geo = a.primaryScreen()->availableGeometry();
