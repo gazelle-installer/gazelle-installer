@@ -237,7 +237,7 @@ int main(int argc, char *argv[])
 
     if (ui::Context::isTUI()) TuiShell::initializeTerminal();
     MInstall minstall(appConf, parser, cfgfile);
-    return minstall.frontend().run();
+    return minstall.run();
 }
 
 // Qt log message handler

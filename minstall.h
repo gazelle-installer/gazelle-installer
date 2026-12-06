@@ -42,6 +42,7 @@ public:
     MInstall(class MIni &acfg, const class QCommandLineParser &args, const QString &cfgfile, QWidget *parent = nullptr) noexcept;
     ~MInstall();
 
+    int run();
     WizardShell &frontend() const { return *shell; }
     bool isOobe() const { return modeOOBE; }
 
@@ -91,8 +92,9 @@ private:
     QString configFile;
 
     // auto-mount setup
-    QString listMaskedMounts;
-    bool autoMountEnabled = true;
+    QStringList maskedMounts;
+    QStringList createdRuleOverrides;
+    QString createdInhibitRule;
 
     class CheckMD5 *checkmd5 = nullptr;
     class PartMan *partman = nullptr;
@@ -152,7 +154,8 @@ private:
     void abortEndUI(bool closenow) noexcept;
     void cleanup();
     // private functions
-    void setupAutoMount(bool enabled);
+    void disableAutoMount(const QString &runDir);
+    void restoreAutoMount() noexcept;
     void processNextPhase() noexcept;
     void pretendNextPhase();
     void loadConfig(int stage) noexcept;

@@ -348,6 +348,96 @@ class WizardRouteTest
     }
 
 public:
+    static void prepareAutoMountClose(MInstall &window, bool preexistingInhibit)
+    {
+        // PATH and the runtime directories are private to this test process.
+        auto script = [](const QString &name, const QByteArray &body) {
+            writeFixture(name, "#!/bin/sh\n" + body);
+            if (!QFile::setPermissions(name, QFileDevice::ReadOwner | QFileDevice::ExeOwner))
+                qFatal("Could not make automount fixture executable");
+        };
+        script("systemctl", R"SH(
+case "$1:$2" in
+    list-units:*) printf '%s loaded\n' data.mount backup.mount kept.mount failed.mount ;;
+    --runtime:mask)
+        if [ -f interrupt-mask ]; then
+            /bin/ln -s /dev/null systemd/system/failed.mount || exit 1
+            echo ready
+            exec /bin/sleep 3
+        fi
+        /bin/ln -s /dev/null systemd/system/data.mount
+        /bin/ln -s /dev/null systemd/system/backup.mount
+        exit 1 ;; # A batch may have partially succeeded.
+    *) printf '%s\n' "$@" >> unmask-args ;;
+esac
+)SH");
+        script("ps", "echo udisksd");
+        script("grep", R"SH(
+if [ "$1" = -El ]; then printf '%s\n' '/lib/udev/rules.d/new override.rules' /lib/udev/rules.d/kept.rules
+else exec /usr/bin/grep "$@"; fi
+)SH");
+        script("udevadm", "echo \"$*\" >> udev-actions");
+        if (!QFile::link("/usr/bin/cut", "cut") || !QFile::link("/bin/rm", "rm")
+            || !QDir().mkpath("udev/rules.d") || !QDir().mkpath("systemd/system")
+            || !QFile::link("/dev/null", "systemd/system/kept.mount"))
+            qFatal("Could not set up automount fixtures");
+        writeFixture("udev/rules.d/kept.rules", "existing override");
+        if (preexistingInhibit) writeFixture("udev/rules.d/99-mx-automount-inhibit.rules", "existing inhibit");
+        window.disableAutoMount(QDir::currentPath());
+        if (!QFile::exists("udev/rules.d/new override.rules") || !QFile::exists("udev/rules.d/99-mx-automount-inhibit.rules"))
+            qFatal("Missing expected rule before close");
+        QFile::remove("ps"); // The daemon state at exit must not affect restoration.
+        window.proc.halt(true);
+    }
+
+    static void checkAutoMountClose(MInstall &window, bool preexistingInhibit)
+    {
+        auto contents = [](const QString &path) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) qFatal("Missing fixture %s", qPrintable(path));
+            return file.readAll();
+        };
+        // run() has already restored the session. A second call must issue no commands.
+        if (QFile::exists("udev/rules.d/new override.rules") || !QFile::exists("unmask-args"))
+            qFatal("Early close did not restore automount");
+        window.restoreAutoMount();
+        if (contents("unmask-args") != "--runtime\nunmask\n--quiet\n--\ndata.mount\nbackup.mount\n"
+            || contents("udev/rules.d/kept.rules") != "existing override")
+            qFatal("Restored more or fewer automount changes than the installer made");
+        const QString inhibit = "udev/rules.d/99-mx-automount-inhibit.rules";
+        if (preexistingInhibit) {
+            if (QFile::exists("udev-actions") || contents(inhibit) != "existing inhibit")
+                qFatal("Changed a pre-existing inhibit rule or reloaded udev");
+        } else if (QFile::exists(inhibit)
+            || contents("udev-actions") != "control --reload\ntrigger --subsystem-match=block\ncontrol --reload\ntrigger\n")
+            qFatal("Did not remove and reload the installer's inhibit rule exactly once");
+    }
+
+    static void checkInterruptedMask(MInstall &window)
+    {
+        writeFixture("interrupt-mask", {});
+        writeFixture("unmask-args", {});
+        QObject lifetime;
+        QObject::connect(&window.proc, &QProcess::readyReadStandardOutput, &lifetime, [&] {
+            if (window.proc.program() == "systemctl" && window.proc.arguments().contains("mask"))
+                window.proc.halt(true); // The fake emits output only after creating the link.
+        });
+        // Make the interrupted exec itself throw, before disableAutoMount can do further work.
+        static constexpr char failure[] = "mask interrupted";
+        try {
+            MProcess::Section section(window.proc, failure);
+            window.disableAutoMount(QDir::currentPath());
+            qFatal("Expected an interrupted mask batch");
+        } catch (const char *message) {
+            if (message != failure || !window.proc.halted()) qFatal("Unexpected mask interruption");
+        }
+        window.restoreAutoMount();
+        window.proc.unhalt();
+        QFile args("unmask-args");
+        if (!args.open(QIODevice::ReadOnly) || args.readAll() != "--runtime\nunmask\n--quiet\n--\nfailed.mount\n")
+            qFatal("Did not restore exactly the mask installed before interruption");
+    }
+
     static void checkSpaceConfirms(MInstall &window, TuiShell &shell)
     {
         QScopedValueRollback restore(window.forms[Step::NETWORK].traits.spaceConfirms, true);
@@ -730,6 +820,7 @@ static void checkTerminalClose(MIni &defaults, const QCommandLineParser &parser,
             raise(SIGTERM);
         } else qFatal("Unexpected confirmation before install");
     });
+    if (mode != "oem") WizardRouteTest::prepareAutoMountClose(window, mode == "oobe");
     if (mode == "oem") {
         QObject::connect(&shell, &WizardShell::progressChanged, &lifetime, [&] {
             auto *process = window.findChild<MProcess *>();
@@ -741,7 +832,9 @@ static void checkTerminalClose(MIni &defaults, const QCommandLineParser &parser,
         sendTerminalKey(fd, 14); // Swap -> Tips -> pretend install.
     } else sendTerminalKey(fd, 3);
     QTimer::singleShot(3000, &lifetime, [] { qFatal("Close request did not exit"); });
-    const int result = shell.run();
+    const int result = window.run();
+    if (mode != "oem") WizardRouteTest::checkAutoMountClose(window, mode == "oobe");
+    if (mode == "regular") WizardRouteTest::checkInterruptedMask(window);
     if (result != (mode == "oem" ? EXIT_FAILURE : EXIT_SUCCESS)
         || confirmations != (mode == "regular" ? 0 : 1))
         qFatal("Unexpected terminal close result or confirmation count in %s", qPrintable(mode));

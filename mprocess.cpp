@@ -106,7 +106,7 @@ bool MProcess::exec(const QString &program, const QStringList &arguments,
             qDebug().nospace() << "SErr #" << execount << ": " << StdErr;
             hasOut = true;
         }
-        if (hasOut) {
+        if (hasOut && logEntry) {
             QFont logFont = logEntry->font();
             logFont.setItalic(true);
             logEntry->setFont(logFont);
