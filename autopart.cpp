@@ -324,10 +324,10 @@ void AutoPart::builderGUI(PartMan::Device *drive) noexcept
     const ui::FormPage sizes{tr("Partition sizes"), {&rootPercent, &homePercent}};
     layout.addRow(new ui::QtForm(sizes, &dialog));
     layout.addRow(checkEncrypt);
-    layout.addRow(u"Base install size:"_s, labelBase);
-    layout.addRow(u"Allow for a swap file of optimal size"_s, checkSwapFile);
-    layout.addRow(u"Allow for hibernation support"_s, checkHibernation);
-    layout.addRow(u"Allow for one standard snapshot"_s, checkSnapshot);
+    layout.addRow(tr("Base install size:"), labelBase);
+    layout.addRow(tr("Allow for a swap file of optimal size"), checkSwapFile);
+    layout.addRow(tr("Allow for hibernation support"), checkHibernation);
+    layout.addRow(tr("Allow for one standard snapshot"), checkSnapshot);
 
     // Is encryption possible?
     checkEncrypt->setEnabled(encryptionFits(drive));
