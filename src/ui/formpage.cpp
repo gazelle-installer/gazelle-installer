@@ -236,7 +236,7 @@ void FormField::manageConfig(MSettings &config)
             if (match == choices.cend()) {
                 if (kind == Kind::Radio) setValue(QString());
                 setConfigError(true);
-                config.markBadWidget(nullptr);
+                config.markBadWidget();
             } else {
                 setValue(match->value);
             }
@@ -252,7 +252,7 @@ void FormField::manageConfig(MSettings &config)
                 setValue(int(qBound(qint64(minimum), number, qint64(maximum))));
                 if (status != MIni::VAL_OK || number != value().toInt()) {
                     setConfigError(true);
-                    config.markBadWidget(nullptr);
+                    config.markBadWidget();
                 }
             }
         }

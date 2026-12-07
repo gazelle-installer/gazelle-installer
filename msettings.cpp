@@ -17,12 +17,7 @@
  * This file is part of the gazelle-installer.
  ***************************************************************************/
 
-#include <QGroupBox>
-#include <QComboBox>
-#include <QCheckBox>
-#include <QRadioButton>
-#include <QLineEdit>
-#include <QSpinBox>
+#include <QVariant>
 #include <QWidget>
 #include <QDebug>
 
@@ -534,108 +529,12 @@ QString MSettings::badWidgetStyle() noexcept
           "QRadioButton { border-style: dotted; }"_s;
 }
 
-void MSettings::markBadWidget(QWidget *widget) noexcept
+void MSettings::markBadWidget() noexcept
 {
-    if (widget) widget->setStyleSheet(badWidgetStyle());
     if (wgroup) wgroup->setProperty("BAD", true);
     good = false;
 }
 bool MSettings::isBadWidget(QWidget *widget) noexcept
 {
     return widget->property("BAD").toBool();
-}
-
-void MSettings::manageComboBox(const QString &key, QComboBox *combo, const bool useData) noexcept
-{
-    if (saving) {
-        setString(key, useData ? combo->currentData().toString() : combo->currentText());
-    } else {
-        const QString &val = getString(key);
-        if (!val.isNull()) {
-            const int icombo = useData ? combo->findData(val, Qt::UserRole, Qt::MatchFixedString)
-                             : combo->findText(val, Qt::MatchFixedString);
-            if (icombo >= 0) combo->setCurrentIndex(icombo);
-            else markBadWidget(combo);
-        }
-    }
-}
-
-void MSettings::manageCheckBox(const QString &key, QCheckBox *checkbox) noexcept
-{
-    if (saving) setBoolean(key, checkbox->isChecked());
-    else {
-        ValState vstate = VAL_NOTFOUND;
-        const bool val = getBoolean(key, false, &vstate);
-        if (vstate == VAL_OK) checkbox->setChecked(val);
-    }
-}
-
-void MSettings::manageGroupCheckBox(const QString &key, QGroupBox *groupbox) noexcept
-{
-    if (saving) setBoolean(key, groupbox->isChecked());
-    else {
-        ValState vstate = VAL_NOTFOUND;
-        const bool val = getBoolean(key, false, &vstate);
-        if (vstate == VAL_OK) groupbox->setChecked(val);
-    }
-}
-
-void MSettings::manageLineEdit(const QString &key, QLineEdit *lineedit) noexcept
-{
-    if (saving) setString(key, lineedit->text());
-    else {
-        const QString &val = getString(key);
-        if (!val.isNull()) lineedit->setText(val);
-    }
-}
-
-void MSettings::manageSpinBox(const QString &key, QSpinBox *spinbox) noexcept
-{
-    if (saving) setInteger(key, spinbox->value());
-    else {
-        ValState vstate = VAL_NOTFOUND;
-        const int spinval = getInteger(key, 0, &vstate);
-        if (vstate != VAL_NOTFOUND) {
-            spinbox->setValue(spinval);
-            if (vstate != VAL_OK || spinval != spinbox->value()) {
-                markBadWidget(spinbox);
-            }
-        }
-    }
-}
-
-int MSettings::manageEnum(const QString &key, const int nchoices,
-        const char *const choices[], const int curval) noexcept
-{
-    const char *choice = (curval >= 0 ? choices[curval] : "");
-    if (saving) {
-        if (curval >= 0) setString(key, choice);
-    } else {
-        const QString &val = getString(key, choice);
-        for (int ixi = 0; ixi < nchoices; ++ixi) {
-            if (!val.compare(QString(choices[ixi]), Qt::CaseInsensitive)) {
-                return ixi;
-            }
-        }
-        return -1;
-    }
-    return curval;
-}
-
-void MSettings::manageRadios(const QString &key, const int nchoices,
-        const char *const choices[], QRadioButton *const radios[]) noexcept
-{
-    // obtain the current choice
-    int ixradio = -1;
-    for (int ixi = 0; ixradio < 0 && ixi < nchoices; ++ixi) {
-        if (radios[ixi]->isChecked()) ixradio = ixi;
-    }
-    // select the corresponding radio button
-    ixradio = manageEnum(key, nchoices, choices, ixradio);
-    if (ixradio >= 0) radios[ixradio]->setChecked(true);
-    else if (contains(key)) {
-        for (int ixi = 0; ixi < nchoices; ++ixi) {
-            markBadWidget(radios[ixi]);
-        }
-    }
 }

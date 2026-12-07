@@ -115,19 +115,9 @@ public:
     bool isSave() const noexcept { return saving; }
     void setGroupWidget(class QWidget *widget) noexcept;
     void setSection(const QString &name, class QWidget *widget) noexcept;
-    void markBadWidget(class QWidget *widget) noexcept;
+    void markBadWidget() noexcept;
     static QString badWidgetStyle() noexcept;
     static bool isBadWidget(class QWidget *widget) noexcept;
-    void manageComboBox(const QString &key, class QComboBox *combo, const bool useData) noexcept;
-    void manageCheckBox(const QString &key, class QCheckBox *checkbox) noexcept;
-    void manageGroupCheckBox(const QString &key, class QGroupBox *groupbox) noexcept;
-    void manageLineEdit(const QString &key, class QLineEdit *lineedit) noexcept;
-    void managePassEdit(const QString &key, class QLineEdit *master, class QLineEdit *slave, bool force = false) noexcept;
-    void manageSpinBox(const QString &key, class QSpinBox *spinbox) noexcept;
-    int manageEnum(const QString &key, const int nchoices,
-            const char *const choices[], const int curval) noexcept;
-    void manageRadios(const QString &key, const int nchoices,
-            const char *const choices[], class QRadioButton *const radios[]) noexcept;
 private:
     bool saving = false;
     class QWidget *wgroup = nullptr;

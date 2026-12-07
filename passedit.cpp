@@ -41,8 +41,6 @@ static constexpr size_t GEN_WORD_NUM_RATIO  = 3;    // Ratio N:1 of words to num
 PassEdit::PassEdit(QLineEdit *master, QLineEdit *slave, int min, QObject *parent, bool clearRepeat) noexcept
     : QObject(parent), master(master), slave(slave), min(min), clearRepeat(clearRepeat)
 {
-    disconnect(master);
-    disconnect(slave);
     master->setClearButtonEnabled(true);
     slave->setClearButtonEnabled(true);
     master->installEventFilter(this);

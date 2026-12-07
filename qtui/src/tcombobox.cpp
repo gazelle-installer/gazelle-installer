@@ -17,7 +17,7 @@ void TComboBox::addItem(const QString &text, const QVariant &userData) noexcept
     item.text = text;
     item.data = userData;
     items.append(item);
-    
+
     if (currentIdx < 0 && !items.isEmpty()) {
         currentIdx = 0;
     }
@@ -33,12 +33,12 @@ void TComboBox::addItems(const QStringList &texts) noexcept
 void TComboBox::insertItem(int index, const QString &text, const QVariant &userData) noexcept
 {
     if (index < 0 || index > items.size()) return;
-    
+
     Item item;
     item.text = text;
     item.data = userData;
     items.insert(index, item);
-    
+
     if (currentIdx >= index) {
         currentIdx++;
     }
@@ -47,13 +47,13 @@ void TComboBox::insertItem(int index, const QString &text, const QVariant &userD
 void TComboBox::removeItem(int index) noexcept
 {
     if (index < 0 || index >= items.size()) return;
-    
+
     items.removeAt(index);
-    
+
     if (currentIdx >= items.size()) {
         currentIdx = items.size() - 1;
     }
-    
+
     if (currentIdx >= 0) {
         emit currentIndexChanged(currentIdx);
     }
@@ -70,7 +70,7 @@ void TComboBox::clear() noexcept
 void TComboBox::setCurrentIndex(int index) noexcept
 {
     if (index < -1 || index >= items.size()) return;
-    
+
     if (currentIdx != index) {
         currentIdx = index;
         highlightIdx = qMax(0, index);
@@ -114,7 +114,7 @@ QVariant TComboBox::itemData(int index) const noexcept
 void TComboBox::selectItem(int index) noexcept
 {
     if (index < 0 || index >= items.size()) return;
-    
+
     setCurrentIndex(index);
     emit activated(index);
     hidePopup();
@@ -240,7 +240,7 @@ void TComboBox::renderPopup(int firstRow, int lastRow) noexcept
 bool TComboBox::handleMouse(int mouseY, int mouseX) noexcept
 {
     if (!enabled || !visible) return false;
-    
+
     if (mouseY == row && mouseX >= col && mouseX < col + displayWidth) {
         if (popupVisible) {
             hidePopup();
@@ -249,7 +249,7 @@ bool TComboBox::handleMouse(int mouseY, int mouseX) noexcept
         }
         return true;
     }
-    
+
     if (popupVisible && mouseX >= col && mouseX < col + displayWidth) {
         const int item = mouseY - popupRow - 1;
         if (item >= 0 && item < popupCount) {

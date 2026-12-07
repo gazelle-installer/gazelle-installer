@@ -28,7 +28,6 @@
 #include <QPushButton>
 #include <QLineEdit>
 #include <QTextBoundaryFinder>
-#include <QMessageBox>
 #include "ui/qmessagebox.h"
 #include "ui/context.h"
 #include "qtui/displaytext.h"

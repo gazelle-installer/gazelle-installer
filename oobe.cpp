@@ -27,7 +27,6 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
-#include <QMessageBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
@@ -467,10 +466,10 @@ void Oobe::manageConfig(MSettings &config) noexcept
         if (area.choiceIndex(region) >= 0) {
             area.setValue(region);
             if (zone.choiceIndex(requested) >= 0) zone.setValue(requested);
-            else { zone.setConfigError(true); config.markBadWidget(nullptr); }
+            else { zone.setConfigError(true); config.markBadWidget(); }
         } else {
             area.setConfigError(true);
-            config.markBadWidget(nullptr);
+            config.markBadWidget();
         }
     }
     localization.manageConfig(config);

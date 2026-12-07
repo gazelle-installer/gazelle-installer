@@ -16,7 +16,7 @@ public:
     virtual void show() noexcept;
     virtual void hide() noexcept;
     virtual void render() noexcept = 0;
-    
+
     bool isVisible() const noexcept { return visible; }
     void setEnabled(bool enabled) noexcept { this->enabled = enabled; }
     bool isEnabled() const noexcept { return enabled; }
