@@ -19,8 +19,10 @@
 #include "tuipartitions.h"
 #include "crypto.h"
 #include "qtui/displaytext.h"
+#include <QStandardPaths>
 #include <cstdlib>
 #include <ncurses.h>
+#include <sys/wait.h>
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -108,8 +110,8 @@ bool TuiPartitions::commandAvailable(int key, const PartMan::Device *device) con
                     && device->curFormat == "crypto_LUKS"_L1 && !device->mapCount;
     case 'l': return device && device->type == Device::VIRTUAL && device->flags.volCrypto;
     case 't': return device && (device->encrypt || (device->flags.oldLayout && device->curFormat == "crypto_LUKS"_L1));
-    case 'r':
-    case 'p': return true;
+    case 'r': return true;
+    case 'p': return !QStandardPaths::findExecutable(u"cfdisk"_s).isEmpty();
     default: return false;
     }
 }
@@ -139,8 +141,9 @@ QList<TuiForm::HintLine> TuiPartitions::footer()
     case ItemEditor::Kind::Choice: return {{{binding(u"UP/DOWN", tr("select option")) + sep + applyCancel}}};
     case ItemEditor::Kind::None: break;
     }
-    HintLine commands{{binding(u"R", tr("reload")) + sep + binding(u"P", tr("partition manager"))
-                       + sep + binding(u"TAB", tr("focus apply"))}};
+    HintLine commands{{binding(u"R", tr("reload"))}};
+    if (commandAvailable('p', device)) commands.append({sep + binding(u"P", tr("partition manager"))});
+    commands.append({sep + binding(u"TAB", tr("focus apply"))});
     if (commandAvailable('u', device)) commands.append({sep + binding(u"U", tr("unlock"))});
     if (commandAvailable('l', device)) commands.append({sep + binding(u"L", tr("lock"))});
     if (commandAvailable('t', device)) commands.append({sep + binding(u"T", tr("crypttab"))});
@@ -184,12 +187,16 @@ void TuiPartitions::runCommand(int key, PartMan::Device *device)
         else beep();
         break;
     case 's': if (!parts.scanSubvolumesFor(device)) beep(); break;
-    case 'p':
+    case 'p': {
         endwin();
-        std::system("cfdisk");
+        // Replace the shell so the wait status distinguishes a signal from an ordinary exit.
+        const int status = std::system("exec cfdisk");
         refresh();
         clearok(stdscr, TRUE);
+        if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) == 126 || WEXITSTATUS(status) == 127)
+            showError({nullptr, tr("Could not run %1.").arg(u"cfdisk"_s), {}});
         [[fallthrough]];
+    }
     case 'r':
         parts.scan();
         table.handleKey(KEY_HOME);

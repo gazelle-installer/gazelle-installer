@@ -38,6 +38,7 @@
 #include "ui/qmessagebox.h"
 #include "ui/qtform.h"
 #include "ui/tuiform.h"
+#include "ui/tuipartitions.h"
 #include "ui/tuishell.h"
 #include "qtui/displaytext.h"
 #include "qtui/tmessagebox.h"
@@ -804,6 +805,36 @@ static void checkTranslatedTerminal(MInstall &window, TuiShell &shell)
     shell.renderCurrentPage();
 }
 
+static void checkTerminalPartitionManager(MInstall &window)
+{
+    auto *page = window.findChild<ui::TuiPartitions *>();
+    if (!page) qFatal("Missing terminal partition page");
+    auto footerContains = [&](QStringView text) {
+        for (const auto &line : page->footer())
+            for (const auto &hint : line)
+                if (hint.text.contains(text)) return true;
+        return false;
+    };
+    if (footerContains(u"P: partition manager")) qFatal("Missing partition manager advertised");
+
+    auto check = [&](const QByteArray &action, bool failed) {
+        writeFixture("cfdisk", "#!/bin/sh\n: > cfdisk-ran\n" + action + '\n');
+        if (!QFile::setPermissions("cfdisk", QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+            qFatal("Could not make cfdisk fixture executable");
+        page->handleControlKey('P');
+        if (!QFile::remove("cfdisk-ran")) qFatal("Partition manager was not invoked");
+        if (!footerContains(failed ? u"Could not run cfdisk." : u"P: partition manager"))
+            qFatal("Wrong partition-manager footer after %s", action.constData());
+    };
+    check("exit 126", true);
+    check("exit 127", true);
+    check("kill -TERM $$", true);
+    check("exit 143", false);
+    check("exit 1", false);
+    check("exit 0", false);
+    if (!QFile::remove("cfdisk")) qFatal("Could not remove cfdisk fixture");
+}
+
 static void checkTerminalNumberLayout()
 {
     auto size = ui::FormField::number("Size", "Maximum size of the swap file", 2, -8, 8, " MB");
@@ -1179,6 +1210,7 @@ int main(int argc, char **argv)
         expect(start);
         if (mode == "regular") checkCountdownCancel(window, tui);
         if (tui && mode == "regular") {
+            checkTerminalPartitionManager(window);
             checkTranslatedTerminal(window, *terminalShell);
             checkTerminalConfirmations(window.frontend());
             checkReplacePassphrase(window, keys[1]);
