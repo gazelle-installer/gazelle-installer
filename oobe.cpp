@@ -34,7 +34,7 @@
 #include <QTimeZone>
 #include "mprocess.h"
 #include "core.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "oobe.h"
 #include "ui/qmessagebox.h"
 #include "wizardsteps.h"

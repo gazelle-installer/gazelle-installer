@@ -35,7 +35,7 @@
 #include <QLockFile>
 
 #include "minstall.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "src/ui/context.h"
 #include "src/ui/qmessagebox.h"
 

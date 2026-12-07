@@ -28,7 +28,7 @@
 #include "autopart.h"
 #include "core.h"
 #include "mprocess.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "swapman.h"
 #include "ui/qmessagebox.h"
 #include "ui/qtform.h"

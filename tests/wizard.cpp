@@ -32,7 +32,7 @@
 #include "bootman.h"
 #include "crypto.h"
 #include "minstall.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "oobe.h"
 #include "ui/context.h"
 #include "ui/itemeditor.h"

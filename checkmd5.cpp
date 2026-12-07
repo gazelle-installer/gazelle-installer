@@ -31,7 +31,7 @@
 #include <QDirIterator>
 #include "ui/qmessagebox.h"
 #include "checkmd5.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 
 using namespace Qt::Literals::StringLiterals;
 

@@ -25,7 +25,7 @@
 #include <QDir>
 #include "mprocess.h"
 #include "core.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "partman.h"
 #include "swapman.h"
 #include "wizardsteps.h"

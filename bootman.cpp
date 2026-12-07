@@ -26,7 +26,7 @@
 #include <QFileInfo>
 #include "mprocess.h"
 #include "core.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "partman.h"
 #include "bootman.h"
 #include "wizardsteps.h"

@@ -56,11 +56,11 @@
 
 #include "core.h"
 #include "mprocess.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "crypto.h"
 #include "autopart.h"
 #include "partman.h"
-#include "mtreeview.h"
+#include "ui/mtreeview.h"
 #include "wizardsteps.h"
 #include <QToolButton>
 #include <QHeaderView>

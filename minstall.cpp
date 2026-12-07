@@ -39,7 +39,7 @@
 #include "ui/qmessagebox.h"
 #include <QDebug>
 
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "ui/wizardshell.h"
 #include "ui/tuiform.h"
 #include "ui/tuipartitions.h"

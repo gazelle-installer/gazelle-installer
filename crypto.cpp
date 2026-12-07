@@ -20,7 +20,7 @@
 #include <QFileInfo>
 #include <QList>
 #include "mprocess.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "partman.h"
 #include "crypto.h"
 

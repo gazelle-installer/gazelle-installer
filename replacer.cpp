@@ -34,7 +34,7 @@
 #include <QRegularExpression>
 #include "mprocess.h"
 #include "partman.h"
-#include "msettings.h"
+#include "ui/msettings.h"
 #include "crypto.h"
 #include "replacer.h"
 

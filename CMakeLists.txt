@@ -24,9 +24,12 @@ set(CMAKE_CXX_STANDARD 23)
 
 qt_standard_project_setup()
 add_subdirectory(qtui)
+add_subdirectory(src/ui)
 
+# All installer code except main(), kept separate so that the
+# test-wizard binary links the same objects without recompiling them.
 qt_wrap_ui(wizard_ui meinstall.ui)
-add_library(installer-wizard OBJECT
+add_library(minstall-objects OBJECT
     meinstall.ui ${wizard_ui}
 	autopart.cpp autopart.h
 	base.cpp base.h
@@ -36,48 +39,32 @@ add_library(installer-wizard OBJECT
 	crypto.cpp crypto.h
 	minstall.cpp minstall.h wizardhost.h wizardsteps.h
 	mprocess.cpp mprocess.h
-	msettings.cpp msettings.h
-	mtreeview.cpp mtreeview.h
     src/ui/wizardshell.cpp src/ui/wizardshell.h
     src/ui/qtshell.cpp src/ui/qtshell.h
     src/ui/tuishell.cpp src/ui/tuishell.h
-    src/ui/context.cpp src/ui/context.h
-    src/ui/qmessagebox.cpp src/ui/qmessagebox.h
-    src/ui/tuitreetable.cpp src/ui/tuitreetable.h
-    src/ui/itemeditor.h
-    src/ui/formpage.cpp src/ui/formpage.h
-    src/ui/qtform.cpp src/ui/qtform.h
-    src/ui/tuiform.cpp src/ui/tuiform.h
     src/ui/tuipartitions.cpp src/ui/tuipartitions.h
 	oobe.cpp oobe.h
 	partman.cpp partman.h
-	passedit.cpp passedit.h
 	replacer.cpp replacer.h
 	swapman.cpp swapman.h
-	throbber.h throbber.cpp
 	images.qrc
 )
 qt_add_executable(minstall app.cpp)
-target_link_libraries(minstall PRIVATE installer-wizard)
+# Object files are not passed on through another object library.
+target_link_libraries(minstall PRIVATE minstall-objects gazelle-ui)
 #target_sources(minstall PRIVATE FILE_SET CXX_MODULES FILES
 #	TODO: add files that are C++20 modules.
 #)
 
-target_include_directories(installer-wizard PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(installer-wizard PUBLIC
+target_link_libraries(minstall-objects PUBLIC
 	Qt::Core
 	Qt::Gui
 	Qt::Widgets
 	Qt::Concurrent
-	qtui
+	gazelle-ui
 )
 
-if(USE_ZXCVBN)
-	target_link_libraries(installer-wizard PUBLIC zxcvbn)
-	target_compile_definitions(installer-wizard PRIVATE WITH_ZXCVBN)
-endif()
-
-build_compilation_setup(installer-wizard)
+build_compilation_setup(minstall-objects)
 build_compilation_setup(minstall)
 if(GAZELLE_VERSION_TAG STREQUAL "")
 	build_version_definition(minstall VERSION
@@ -91,19 +78,19 @@ else()
 endif()
 build_translation_files(minstall translations)
 
-target_compile_definitions(installer-wizard PUBLIC
+target_compile_definitions(minstall-objects PUBLIC
 	QT_DISABLE_DEPRECATED_UP_TO=0x060800
 	CODEBASE_VERSION="${PROJECT_VERSION}"
 )
 
-set_target_properties(installer-wizard minstall PROPERTIES AUTOUIC OFF)
+set_target_properties(minstall-objects minstall PROPERTIES AUTOUIC OFF)
 
 option(BUILD_TESTING "Build the wizard navigation tests" OFF)
 if(BUILD_TESTING)
     enable_testing()
     add_executable(test-wizard tests/wizard.cpp tests/tuitreetable.cpp)
     set_target_properties(test-wizard PROPERTIES AUTOUIC OFF)
-    target_link_libraries(test-wizard PRIVATE installer-wizard)
+    target_link_libraries(test-wizard PRIVATE minstall-objects gazelle-ui)
     build_compilation_setup(test-wizard)
     foreach(frontend IN ITEMS qt tui)
         foreach(mode IN ITEMS regular oem oobe)
