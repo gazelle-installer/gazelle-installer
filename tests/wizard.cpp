@@ -857,6 +857,22 @@ static void checkTerminalPartitionManager(MInstall &window)
     if (!QFile::remove("cfdisk")) qFatal("Could not remove cfdisk fixture");
 }
 
+static void checkDisabledTerminalEdit()
+{
+    auto name = ui::FormField::text("Name", "Name");
+    ui::FormPage page{{}, {&name}};
+    ui::TuiForm form(page, nullptr);
+    form.render(LINES - 3);
+    if (!form.editingText()) qFatal("Expected initial focus on the text field");
+    name.setEnabled(false);
+    if (form.editingText()) qFatal("Disabled field retained text editing before repaint");
+    form.footer();
+    if (form.editingText()) qFatal("All-disabled form reported an active text editor");
+    name.setEnabled(true);
+    form.handleKey('a');
+    if (name.value().toString() != "a") qFatal("Re-enabled field did not resume editing");
+}
+
 static void checkTerminalNumberLayout()
 {
     auto size = ui::FormField::number("Size", "Maximum size of the swap file", 2, -8, 8, " MB");
@@ -1160,6 +1176,7 @@ int main(int argc, char **argv)
             checkTuiTreeTable();
             checkTerminalDecoding(keys[1]);
             checkTerminalNumberLayout();
+            checkDisabledTerminalEdit();
             checkTerminalMessages(terminal);
         }
     }

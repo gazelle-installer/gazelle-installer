@@ -250,7 +250,7 @@ void TuiForm::renderDocument(int top, int bottom)
 
 bool TuiForm::editingText() const
 {
-    return focused >= 0 && rows[focused].edit;
+    return focused >= 0 && rows[focused].edit && rows[focused].enabled();
 }
 
 void TuiForm::leave()
