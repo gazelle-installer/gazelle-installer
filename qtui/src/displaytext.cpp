@@ -92,7 +92,7 @@ void initColors()
     if (!has_colors() || start_color() == ERR) return;
     init_pair(1, COLOR_WHITE, COLOR_BLUE);
     init_pair(2, COLOR_BLACK, COLOR_WHITE);
-    init_pair(3, COLOR_YELLOW, COLOR_BLUE);
+    init_pair(3, COLOR_WHITE, COLOR_RED);
     init_pair(4, COLOR_YELLOW, COLOR_BLUE);
     init_pair(5, COLOR_CYAN, COLOR_BLUE);
 }
