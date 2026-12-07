@@ -52,6 +52,10 @@ QStringList displayWrapped(QStringView text, int columns)
 {
     QStringList lines;
     for (QStringView paragraph : text.tokenize(u'\n')) {
+        if (columns <= 0) {
+            lines.append(QString());
+            continue;
+        }
         const auto chars = paragraph.toUcs4();
         qsizetype start = 0;
         do {
@@ -66,7 +70,8 @@ QStringList displayWrapped(QStringView text, int columns)
                     nextWord = end + 1;
                     beforeSpace = line.size();
                 }
-                if (used + cells > columns) break;
+                // A glyph wider than the line gets a line to itself, including its combining marks.
+                if (cells > 0 && used > 0 && cells > columns - used) break;
                 line.append(QChar::fromUcs4(c));
                 used += cells;
             }
@@ -74,7 +79,7 @@ QStringList displayWrapped(QStringView text, int columns)
                 line.truncate(beforeSpace);
                 start = nextWord;
             } else {
-                start = qMax(start + 1, end);
+                start = end;
             }
             lines.append(line);
         } while (start < chars.size());

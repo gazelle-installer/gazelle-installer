@@ -702,6 +702,10 @@ static void checkTerminalMessages(FILE *terminal)
     if (qtui::displayWrapped(u"ab cdef\n\n界界e\u0301𠀀", 4)
         != QStringList{"ab", "cdef", "", QStringLiteral("界界"), QStringLiteral("e\u0301𠀀")})
         qFatal("Word wrapping lost a paragraph or split a wide or combining character");
+    if (qtui::displayWrapped(u"a界\u0301b", 1) != QStringList{"a", QStringLiteral("界\u0301"), "b"})
+        qFatal("A glyph wider than the line must survive with its combining mark");
+    if (qtui::displayWrapped(u"ab\nc", 0) != QStringList{"", ""})
+        qFatal("A zero-width layout must retain one empty line per paragraph");
 }
 
 static void checkQtLiveNext(MInstall &window)
