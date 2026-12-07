@@ -1,5 +1,6 @@
 #include "tuishell.h"
 #include <QDeadlineTimer>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <clocale>
 #include <csignal>
@@ -61,7 +62,9 @@ TuiShell::TuiShell(MInstall &window, MProcess &proc) : WizardShell(window, proc)
 
 void TuiShell::start(std::function<void()> startup)
 {
-    QTimer::singleShot(0, this, [this, startup = std::move(startup)] { runAction(startup); });
+    QTimer::singleShot(0, this, [this, startup = std::move(startup)] {
+        if (!exitRequested) runAction(startup);
+    });
 }
 
 void TuiShell::runAction(const std::function<void()> &action)
@@ -209,10 +212,18 @@ void TuiShell::initializeTerminal()
 
 int TuiShell::run()
 {
+    qtui::TerminalCloseSignals closeSignals;
+    const auto restoreTerminal = qScopeGuard([this] {
+        readTimer.stop();
+        paintTimer.stop();
+        advanceTimer.stop();
+        spinner.stop();
+        endwin();
+    });
+    if (exitRequested) return exitCode;
     mousemask(ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION, nullptr);
 
-    qtui::TerminalCloseSignals closeSignals;
-    if (closeSignals.fd() < 0) { endwin(); return EXIT_FAILURE; }
+    if (closeSignals.fd() < 0) return EXIT_FAILURE;
     QSocketNotifier terminate(closeSignals.fd(), QSocketNotifier::Read);
     connect(&terminate, &QSocketNotifier::activated, this, [this, &terminate] {
         terminate.setEnabled(false);
@@ -220,10 +231,9 @@ int TuiShell::run()
     });
 
     const int wakeup = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (wakeup < 0) { endwin(); return EXIT_FAILURE; }
+    if (wakeup < 0) return EXIT_FAILURE;
     if (sigaction(SIGWINCH, nullptr, &cursesResizeHandler) < 0) {
         close(wakeup);
-        endwin();
         return EXIT_FAILURE;
     }
     struct sigaction action = cursesResizeHandler;
@@ -233,7 +243,6 @@ int TuiShell::run()
     if (sigaction(SIGWINCH, &action, nullptr) < 0) {
         resizeFd = -1;
         close(wakeup);
-        endwin();
         return EXIT_FAILURE;
     }
     QSocketNotifier resize(wakeup, QSocketNotifier::Read);
@@ -259,11 +268,6 @@ int TuiShell::run()
     close(wakeup);
     notifier.setEnabled(false);
     input = nullptr;
-    readTimer.stop();
-    paintTimer.stop();
-    advanceTimer.stop();
-    spinner.stop();
-    endwin();
     return result;
 }
 

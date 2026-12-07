@@ -1049,6 +1049,13 @@ static void checkTerminalProgress(MInstall &window, TuiShell &shell, int fd)
 
 static void checkTerminalStartup(MIni &defaults, const QCommandLineParser &parser, int fd)
 {
+    {
+        MInstall window(defaults, parser, "settings.conf");
+        window.frontend().exitWizard(39);
+        QObject guard;
+        QTimer::singleShot(0, &guard, [] { qFatal("Entered the event loop after an early exit"); });
+        if (window.run() != 39) qFatal("Lost the terminal exit code requested before run");
+    }
     // All pages exist when the storage scan starts. Fail that command inside startup's
     // normal exception handler, without depending on which live media is mounted.
     writeFixture("dmsetup", "#!/bin/sh\nif [ -f pause-scan ]; then exec /bin/sleep 10; fi\nexit 1\n");
