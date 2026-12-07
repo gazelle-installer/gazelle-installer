@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScopedValueRollback>
@@ -657,6 +658,23 @@ static void checkTerminalConfirmations(WizardShell &shell)
     }
 }
 
+static void checkCustomPageError(MInstall &window)
+{
+    auto field = ui::FormField::text("Label", "Partition label");
+    const ui::FormError error{&field, "Invalid label", "Choose another partition label."};
+    bool shown = false;
+    QObject lifetime;
+    QTimer::singleShot(0, &lifetime, [&] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box || box->text() != error.message || box->informativeText() != error.detail)
+            qFatal("Missing validation feedback on a custom Qt page");
+        shown = true;
+        box->accept();
+    });
+    window.frontend().showError(Step::PARTITIONS, error);
+    if (!shown) qFatal("The custom Qt page error was suppressed");
+}
+
 static void checkTerminalMessages(FILE *terminal)
 {
     if (has_colors()) {
@@ -1185,6 +1203,7 @@ int main(int argc, char **argv)
         if (!tui && mode == "regular") {
             checkPageTitles(stack);
             checkPageEditors(window, stack);
+            checkCustomPageError(window);
             checkFieldConfig();
             checkValidationStages();
         }

@@ -96,7 +96,8 @@ void QtShell::hideSplash()
 
 void QtShell::showError(int step, const ui::FormError &error)
 {
-    nextFocus = forms[step]->editorFor(error.field);
+    const auto *form = forms.value(step);
+    nextFocus = form ? form->editorFor(error.field) : nullptr;
     if (!error.message.isEmpty()) {
         QMessageBox msgbox(&wizard);
         msgbox.setIcon(QMessageBox::Critical);
