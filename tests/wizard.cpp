@@ -352,6 +352,38 @@ class WizardRouteTest
     }
 
 public:
+    static void checkOldHomeAuto(const QCommandLineParser &parser)
+    {
+        MIni defaults({}, MIni::ReadOnly);
+        const QString path = QStringLiteral("old-home.conf");
+        writeFixture(path, "[Localization]\nTimezone=Etc/UTC\n"
+                           "[User]\nUsername=wizard-home-fixture\nOldHomeAction=unknown\n");
+        MInstall window(defaults, parser, path);
+
+        // Acknowledge the expected config warning during startup.
+        QTimer dismiss;
+        if (window.frontend().graphical()) {
+            QObject::connect(&dismiss, &QTimer::timeout, &window, [&] {
+                if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    dismiss.stop();
+                    dialog->accept();
+                }
+            });
+            dismiss.start(1);
+        } else if (ungetch('\n') == ERR) qFatal("Could not acknowledge the configuration warning");
+
+        qApp->processEvents();
+        auto &shell = window.frontend();
+        if (window.getCurrentPage() != Step::USER || MSettings::isBadWidget(shell.pageWidget(Step::USER))
+            || !MSettings::isBadWidget(shell.pageWidget(Step::OLDHOME)))
+            qFatal("Invalid OldHomeAction must mark only the Old Home page");
+        window.base->homes = {QStringLiteral("wizard-home-fixture")};
+        qApp->processEvents(); // Deliver the automatic Next scheduled on User.
+        qApp->processEvents(); // Paint Old Home and deliver any further queued advance.
+        if (window.getCurrentPage() != Step::OLDHOME || window.automatic)
+            qFatal("Automatic navigation did not stop on the existing home decision");
+    }
+
     static void prepareAutoMountClose(MInstall &window, bool preexistingInhibit)
     {
         // PATH and the runtime directories are private to this test process.
@@ -1020,7 +1052,6 @@ int main(int argc, char **argv)
     QStringList args{"test-wizard", "--pretend", "--no-media-check", "--test-page",
                      mode == "oobe" ? "terms" : "swap"};
     if (mode != "regular") args << "--" + mode;
-    parser.process(args);
 
     FILE *terminal = nullptr;
     SCREEN *screen = nullptr;
@@ -1040,6 +1071,12 @@ int main(int argc, char **argv)
             checkTerminalMessages(terminal);
         }
     }
+
+    if (mode == "regular") {
+        parser.process({"test-wizard", "--pretend", "--no-media-check", "--auto", "--test-page", "user"});
+        WizardRouteTest::checkOldHomeAuto(parser);
+    }
+    parser.process(args);
 
     {
         QList<int> visited;

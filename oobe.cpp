@@ -480,6 +480,7 @@ void Oobe::manageConfig(MSettings &config) noexcept
         config.setSection(u"User"_s, host.pageWidget(Wizard::USER));
         user.manageConfig(config);
         if (online) saveDesktop.setValue(false);
+        config.setGroupWidget(host.pageWidget(Wizard::OLDHOME));
         oldHome.manageConfig(config);
     }
 }
