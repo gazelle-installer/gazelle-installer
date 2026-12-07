@@ -13,6 +13,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScopedValueRollback>
+#include <QSlider>
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTextBrowser>
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <csignal>
+#include <tuple>
 #include <unistd.h>
 
 #include "autopart.h"
@@ -334,6 +336,38 @@ static ui::FormField *findField(const MInstall &window, Step step, const QString
     qFatal("Missing field '%s' on step %d", qPrintable(configKey), int(step));
 }
 
+static void checkLayoutBuilder(AutoPart &layout, PartMan::Device *drive)
+{
+    auto state = [&] {
+        QList<std::tuple<QString, QString, int, int, int, bool, bool>> fields;
+        for (auto *field : layout.installationPage().fields) {
+            if (field->kind == ui::FormField::Kind::Number)
+                fields.emplaceBack(field->label, field->description, field->minimum, field->maximum,
+                    field->value().toInt(), field->enabled, field->hasConfigError());
+        }
+        return std::tuple(fields, layout.partSize(AutoPart::Root), layout.partSize(AutoPart::Home));
+    };
+    auto cancelBuilder = [&] {
+        const auto before = state();
+        QTimer::singleShot(0, [] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            auto *slider = dialog ? dialog->findChild<QSlider *>() : nullptr;
+            if (!slider) qFatal("Layout Builder did not open");
+            slider->setValue(50);
+            dialog->reject();
+        });
+        layout.builderGUI(drive);
+        if (state() != before) qFatal("Cancelling Layout Builder changed the wizard's percentage fields or sizes");
+    };
+    cancelBuilder(); // No system drive selected.
+    layout.scan();   // Select the fixture drive and calculate its sizes.
+    cancelBuilder();
+    const auto valid = state();
+    QScopedValueRollback undersized(drive->size, 1LL);
+    layout.setParams(drive, false, false, false);
+    if (state() != valid) qFatal("A rejected drive changed the previous sizing calculation");
+}
+
 // Exercise the registered route independently of installation I/O. Use actual module state for
 // disk encryption and account discovery, including stale settings from the other storage mode.
 class WizardRouteTest
@@ -499,6 +533,11 @@ else exec /usr/bin/grep "$@"; fi
             storage = {{QString(), false, {}}};
         } else {
             auto *drive = scanFixtureDisk(*window.partman);
+            if (!tui && mode == "regular") {
+                if (window.autopart->selectedDrive(*findField(window, Step::INSTALLATION, "System")))
+                    qFatal("Expected an unselected system drive before the layout-builder test");
+                checkLayoutBuilder(*window.autopart, drive);
+            }
             window.autopart->scan();
             volume = drive->addPart(16 * GB, "/", false);
             findField(window, Step::INSTALLATION, "Target")->setValue(QStringLiteral("Partitions"));

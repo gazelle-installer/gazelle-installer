@@ -24,6 +24,7 @@
 #include <QLabel>
 #include <QScopedValueRollback>
 #include <algorithm>
+#include <tuple>
 #include "autopart.h"
 #include "core.h"
 #include "mprocess.h"
@@ -226,10 +227,11 @@ void AutoPart::setParams(PartMan::Device *drive, bool swapfile, bool encrypt, bo
 {
     assert(drive != nullptr);
     QStringList volumes;
-    available = drive->size - layoutHead(drive, encrypt, false, &volumes);
+    const long long freeSpace = drive->size - layoutHead(drive, encrypt, false, &volumes);
     volumes.append(u"/home"_s);
     const PartMan::VolumeSpec &vspecRoot = partman->volSpecTotal(u"/"_s, volumes);
-    if (available <= 0 || available < vspecRoot.minimum) return;
+    if (freeSpace <= 0 || freeSpace < vspecRoot.minimum) return;
+    available = freeSpace;
     minRoot = vspecRoot.minimum;
     hiberRoot = recRoot = vspecRoot.preferred;
     addSnapshot = 2 * vspecRoot.image;
@@ -285,7 +287,24 @@ void AutoPart::builderGUI(PartMan::Device *drive) noexcept
 
     long long swapRec = SwapMan::recommended(false);
     long long swapHiber = SwapMan::recommended(true);
-    const int oldPos = rootPercent.value().toInt();
+    struct PercentFieldState {
+        FormField &field;
+        int minimum = field.minimum, maximum = field.maximum, value = field.value().toInt();
+        QString label = field.label, description = field.description;
+        bool enabled = field.enabled, configError = field.hasConfigError();
+
+        void restore() const
+        {
+            field.setRange(minimum, maximum);
+            field.setValue(value);
+            field.setLabel(label);
+            field.setDescription(description);
+            field.setEnabled(enabled);
+        }
+    };
+    const PercentFieldState oldRoot{rootPercent}, oldHome{homePercent};
+    const auto oldSizes = std::make_tuple(available, minRoot, recRoot, hiberRoot, addSnapshot,
+        minHome, recHome, sizeRoot, previousPercent);
     rootPercent.setEnabled(true);
     homePercent.setEnabled(true);
     QDialog dialog(host.dialogParent());
@@ -314,6 +333,7 @@ void AutoPart::builderGUI(PartMan::Device *drive) noexcept
     checkEncrypt->setEnabled(encryptionFits(drive));
 
     auto updateUI = [&](QCheckBox *check) {
+        // The builder can edit an undersized drive in brave mode.
         available = drive->size - layoutHead(drive, checkEncrypt->isChecked(), false);
         // Is hibernation possible?
         bool canHibernate = checkSwapFile->isChecked() && (available >= (minRoot + swapHiber));
@@ -360,8 +380,20 @@ void AutoPart::builderGUI(PartMan::Device *drive) noexcept
         emit swapRequested(checkSwapFile->isChecked(), checkHibernation->isChecked());
     }
     checkSnapshot = nullptr;
-    updateDrive();
-    setPercent(oldPos);
+    std::tie(available, minRoot, recRoot, hiberRoot, addSnapshot,
+        minHome, recHome, sizeRoot, previousPercent) = oldSizes;
+    {
+        // Notify the views without recalculating the split from a half-restored pair.
+        QScopedValueRollback guard(restoringPercentFields, true);
+        oldRoot.restore();
+        oldHome.restore();
+    }
+    if (selectedDrive(system)) {
+        updateDrive();
+        setPercent(oldRoot.value);
+    }
+    rootPercent.setConfigError(oldRoot.configError);
+    homePercent.setConfigError(oldHome.configError);
 }
 
 bool AutoPart::buildLayout() noexcept
@@ -437,6 +469,7 @@ QString AutoPart::sizeString(long long size) noexcept
 
 void AutoPart::setPercent(int value)
 {
+    if (restoringPercentFields) return;
     value = qBound(rootPercent.minimum, value, 100);
     const int maxSplit = 100 - qBound(0, percent(minHome, available, true), 100);
     if (value > maxSplit && value < 100) {

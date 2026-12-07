@@ -37,6 +37,7 @@ class AutoPart : public QObject
     bool canDual = false;
     bool canEncrypt = false;
     int previousPercent = 100;
+    bool restoringPercentFields = false;
     void updateEnabled();
     void updateDrive();
     bool encryptionFits(PartMan::Device *drive);
