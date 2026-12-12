@@ -22,41 +22,20 @@ set(CMAKE_AUTORCC ON)
 # Add QTUI library (only once, here)
 add_subdirectory(qtui)
 
-# Add wrapper library (which uses qtui but doesn't add it again)
-# We need to modify src/ui/CMakeLists.txt to not add qtui subdirectory
-add_subdirectory(src/ui)
-
 set(CMAKE_CXX_STANDARD 23)
 #set(CMAKE_CXX_SCAN_FOR_MODULES ON)
 
 qt_standard_project_setup()
 
 qt_add_executable(minstall
-	app.cpp
-	autopart.cpp autopart.h
-	base.cpp base.h
-	bootman.cpp bootman.h
-	checkmd5.cpp checkmd5.h
-	core.cpp core.h
-	crypto.cpp crypto.h
-	minstall.cpp minstall.h
-	mprocess.cpp mprocess.h
-	msettings.cpp msettings.h
-	mtreeview.cpp mtreeview.h
-	oobe.cpp oobe.h
-	partman.cpp partman.h
-	passedit.cpp passedit.h
-	replacer.cpp replacer.h
-	swapman.cpp swapman.h
-	throbber.h throbber.cpp
 	images.qrc
 )
+# Moving qt_add_ui() into the ui/CMakeLists.txt file results in errors.
 qt_add_ui(minstall SOURCES
-	meinstall.ui
+	src/ui/meinstall.ui
 )
-#target_sources(minstall PRIVATE FILE_SET CXX_MODULES FILES
-#	TODO: add files that are C++20 modules.
-#)
+
+add_subdirectory(src)
 
 target_link_libraries(minstall PRIVATE
 	Qt::Core

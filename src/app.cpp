@@ -59,22 +59,21 @@ static bool suppressConsoleLogs = false;
 
 int main(int argc, char *argv[])
 {
-    // Check for --tui flag BEFORE creating QApplication to avoid X11/Wayland dependency
-    bool isTuiMode = false;
+    // Check for text mode environment BEFORE creating QApplication to avoid X11/Wayland dependency
+    bool isTextMode = false;
+    // Can manually force text mode UI with command line.
     for (int i = 1; i < argc; ++i) {
-        if (QString::fromUtf8(argv[i]) == u"--tui"_s || QString::fromUtf8(argv[i]) == u"-tui"_s) {
-            isTuiMode = true;
+        if (strcmp(argv[i], "--text-mode") == 0) {
+            isTextMode = true;
             break;
         }
     }
-
-    // Auto-detect TUI mode if no display server is available
-    if (!isTuiMode && !getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) {
-        isTuiMode = true;
+    if (!isTextMode) {
+        // Auto-detect Text Mode environment (ie. no display server)
+        isTextMode = !getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY");
     }
-
-    // If TUI mode, set Qt to use offscreen platform (no X11/Wayland needed)
-    if (isTuiMode) {
+    // If text mode detected or forced, tell Qt that no X11/Wayland is needed.
+    if (isTextMode) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
 
@@ -151,14 +150,14 @@ int main(int argc, char *argv[])
         {"media-check", QObject::tr("Always check the installation media at the beginning.")},
         {"no-media-check", QObject::tr("Do not check the installation media at the beginning.\n"
             "Not recommended unless the installation media is guaranteed to be free from errors.")},
-        {"tui", QObject::tr("Force TUI (Text User Interface) mode instead of GUI.")},
+        {"text-mode", QObject::tr("Force text-mode user interface instead of the usual graphical user interface.")},
         {"test-page", QObject::tr("Jump directly to a specific page for testing (use with --pretend).\n"
             "Page names: splash, terms, installation, partitions, confirm, boot, services, user, end"), QObject::tr("<page-name>")}});
     parser.addPositionalArgument(u"config-file"_s, QObject::tr("Load a configuration file as specified by <config-file>."), u"<config-file>"_s);
     parser.process(a);
-    
+
     // Force TUI mode if --tui flag is present or no display server detected
-    if (isTuiMode || parser.isSet(u"tui"_s)) {
+    if (isTextMode) {
         ui::Context::forceTUI();
         suppressConsoleLogs = true;  // Suppress console output for clean TUI
     }

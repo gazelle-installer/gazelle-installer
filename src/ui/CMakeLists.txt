@@ -1,3 +1,14 @@
+# Note: this line causes errors, see root CMakeLists.txt
+#qt_add_ui(minstall SOURCES meinstall.ui)
+
+target_sources(minstall PRIVATE
+	mtreeview.cpp mtreeview.h
+	passedit.cpp passedit.h
+	throbber.h throbber.cpp
+)
+target_include_directories(minstall PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+
 cmake_minimum_required(VERSION 3.21)
 project(ui-wrapper-test VERSION 1.0.0 LANGUAGES CXX)
 
