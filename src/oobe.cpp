@@ -29,6 +29,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QSaveFile>
 #include <QTimeZone>
 #include "mprocess.h"
 #include "core.h"
@@ -511,6 +512,25 @@ int Oobe::selectTimeZone(const QString &zone) const noexcept
     return 0;
 }
 
+// Keep any per-category settings and comments when changing the system language.
+static bool writeLocaleConf(const QString &path, const QString &lang)
+{
+    QFile file(path);
+    QByteArray contents;
+    if (file.exists()) {
+        if (!file.open(QFile::ReadOnly)) return false;
+        while (!file.atEnd()) {
+            const QByteArray line = file.readLine();
+            if (line.left(line.indexOf('=')).trimmed() != "LANG") contents += line;
+        }
+        if (file.error() != QFile::NoError) return false;
+        if (!contents.isEmpty() && !contents.endsWith('\n')) contents += '\n';
+    }
+    contents += "LANG=" + lang.toUtf8() + '\n';
+    QSaveFile output(path);
+    return output.open(QFile::WriteOnly) && output.write(contents) == contents.size() && output.commit();
+}
+
 void Oobe::setLocale() const
 {
     proc.log(__PRETTY_FUNCTION__, MProcess::LOG_MARKER);
@@ -519,22 +539,26 @@ void Oobe::setLocale() const
     qDebug() << "Update locale";
     const QString langSetting = gui.comboLocale->currentData().toString();
     if (!langSetting.isEmpty()) {
+        const QString root = online ? QString() : u"/mnt/antiX"_s;
+        MProcess::Section locale(proc);
+        if (!online) locale.setRoot("/mnt/antiX");
         QString updateLocale = u"/usr/bin/update-locale"_s;
-        if (!QFileInfo(updateLocale).isExecutable()) {
+        if (!QFileInfo(root + updateLocale).isExecutable()) {
             updateLocale = u"/usr/sbin/update-locale"_s;
         }
-        QString cmd;
-        if (!online) cmd = "chroot /mnt/antiX "_L1;
-        if (QFileInfo(updateLocale).isExecutable()) {
-            cmd += QStringLiteral("%1 \"LANG=%2\"").arg(updateLocale, langSetting);
-        } else {
-            // Arch: fall back to locale.gen update + locale-gen
-            const QString localeGen = (online ? QStringLiteral("locale-gen") : QStringLiteral("chroot /mnt/antiX locale-gen"));
-            const QString localeGenFile = (online ? QStringLiteral("/etc/locale.gen") : QStringLiteral("/mnt/antiX/etc/locale.gen"));
-            proc.shell(QStringLiteral("sed -i 's/^#*\\(%1\\)/\\1/' %2").arg(langSetting, localeGenFile));
-            cmd = localeGen;
+        if (QFileInfo(root + updateLocale).isExecutable()) {
+            proc.exec(updateLocale, {"LANG="_L1 + langSetting});
+        } else if (QFileInfo::exists(root + "/etc/locale.gen"_L1)) {
+            // Arch's locale-gen builds the locale but does not set the system default.
+            locale.setExceptionMode(QT_TR_NOOP("Failed to set the system configuration."));
+            // Some UTF-8 entries omit the codeset in the first column (e.g. sr_RS@latin).
+            const QString shortName = QString(langSetting).remove(".UTF-8"_L1);
+            const QString enable = u"s/^#[[:space:]]*((%1|%2)[[:space:]]+UTF-8[[:space:]]*$)/\\1/"_s
+                .arg(QRegularExpression::escape(langSetting), QRegularExpression::escape(shortName));
+            proc.exec(u"sed"_s, {u"-Ei"_s, enable, u"/etc/locale.gen"_s});
+            proc.shell(u"locale-gen"_s);
+            if (!writeLocaleConf(root + "/etc/locale.conf"_L1, langSetting)) throw locale.failMessage();
         }
-        proc.shell(cmd);
     }
 
     //set paper size based on locale
