@@ -396,6 +396,10 @@ void Base::copyLinux(bool skiphome)
             args << u"--exclude=/root/"_s + exclude;
         }
         if (archLive) {
+            // New MXarch images can initialize a separate keyring on each installation.
+            if (QFileInfo::exists(u"/etc/systemd/system/multi-user.target.wants/pacman-keyring-init.service"_s)) {
+                args << u"--exclude=/etc/pacman.d/gnupg/"_s;
+            }
             args << u"--exclude=/dev/*"_s
                 << u"--exclude=/proc/*"_s
                 << u"--exclude=/sys/*"_s
