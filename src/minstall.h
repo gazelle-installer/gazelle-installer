@@ -118,7 +118,6 @@ private:
     QString configFile;
 
     // auto-mount setup
-    QString listMaskedMounts;
     bool autoMountEnabled = true;
 
     QWidget *nextFocus = nullptr;

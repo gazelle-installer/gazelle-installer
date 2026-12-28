@@ -31,7 +31,7 @@
 
 #include <QCommandLineParser>
 #include <QProcess>
-#include <QProcessEnvironment>
+#include <QStandardPaths>
 #include <QFile>
 #include <QFileInfo>
 #include <QTimer>
@@ -68,6 +68,7 @@
 #include "swapman.h"
 #include "throbber.h"
 
+#include "automountguard.h"
 #include "minstall.h"
 
 // Include ncurses AFTER all Qt headers to avoid macro conflicts
@@ -509,6 +510,8 @@ bool MInstall::confirmRebootCountdown() noexcept
 }
 
 MInstall::~MInstall() {
+    // Not every exit path goes through cleanup(), such as closing before installation starts.
+    AutoMountGuard::release();
     if (oobe) delete oobe;
     if (base) delete base;
     if (replacer) delete replacer;
@@ -552,6 +555,7 @@ void MInstall::startup()
             msgbox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
             msgbox.setDefaultButton(QMessageBox::No);
             if (msgbox.exec() != QMessageBox::Yes) {
+                AutoMountGuard::release(); // exit() does not run the destructor.
                 exit(EXIT_FAILURE);
             }
         }
@@ -669,45 +673,41 @@ void MInstall::setupAutoMount(bool enabled)
     proc.log(__PRETTY_FUNCTION__, MProcess::LOG_MARKER);
 
     if (autoMountEnabled == enabled) return;
-    // check if the systemctl program is present
-    bool have_sysctl = false;
-    const QStringList &envpath = QProcessEnvironment::systemEnvironment().value(u"PATH"_s).split(':');
-    for (const QString &path : envpath) {
-        if (QFileInfo(path + "/systemctl"_L1).isExecutable()) {
-            have_sysctl = true;
-            break;
-        }
-    }
-    // check if udisksd is running.
-    bool udisksd_running = false;
-    if (proc.shell(u"ps -e | grep 'udisksd'"_s)) udisksd_running = true;
-    // create a list of rules files that are being temporarily overridden
-    QStringList udev_temp_mdadm_rules;
-    if (QFileInfo(u"/run/udev"_s).isDir()) {
-        proc.shell(u"grep -El '^[^#].*mdadm (-I|--incremental)' /lib/udev/rules.d/*"_s, nullptr, true);
-        udev_temp_mdadm_rules = proc.readOutLines();
-        for (QString &rule : udev_temp_mdadm_rules) {
-            rule.replace("/lib/udev"_L1, "/run/udev"_L1);
-        }
-    }
-
     // auto-mount setup
     if (!enabled) {
         // disable auto-mount
-        if (have_sysctl) {
-            // Use systemctl to prevent automount by masking currently unmasked mount points
+        // Mount units to mask, which are those currently unmasked.
+        QStringList mountUnits;
+        if (!QStandardPaths::findExecutable(u"systemctl"_s).isEmpty()) {
             proc.shell(u"systemctl list-units --full --all -t mount --no-legend --plain 2>/dev/null"
                 " | grep -v masked | cut -f1 -d' ' | grep -Ev '^(dev-hugepages|dev-mqueue|proc-sys-fs-binfmt_misc"
                     "|run-user-.*-gvfs|sys-fs-fuse-connections|sys-kernel-config|sys-kernel-debug)'"_s, nullptr, true);
-            const QStringList &maskedMounts = proc.readOutLines();
-            if (!maskedMounts.isEmpty()) {
-                proc.exec(u"systemctl"_s, QStringList({u"--runtime"_s, u"mask"_s, u"--quiet"_s, u"--"_s}) + maskedMounts);
+            mountUnits = proc.readOutLines();
+        }
+        // udev rules to override, which automatically start Linux Software RAID array members.
+        QStringList mdadmRules;
+        if (QFileInfo(u"/run/udev"_s).isDir()) {
+            proc.shell(u"grep -El '^[^#].*mdadm (-I|--incremental)' /lib/udev/rules.d/*"_s, nullptr, true);
+            mdadmRules = proc.readOutLines();
+            for (QString &rule : mdadmRules) {
+                rule.replace("/lib/udev"_L1, "/run/udev"_L1);
             }
         }
-        // create temporary blank overrides for all udev rules which
-        // automatically start Linux Software RAID array members
+        // check if udisksd is running.
+        const bool udisksd_running = proc.shell(u"ps -e | grep 'udisksd'"_s);
+
+        // Ensure the changes below are reverted no matter how the installer ends.
+        QStringList tempRules = mdadmRules;
+        if (udisksd_running) tempRules.append(u"/run/udev/rules.d/99-mx-automount-inhibit.rules"_s);
+        AutoMountGuard::arm(tempRules, mountUnits);
+
+        // Use systemctl to prevent automount by masking mount points
+        if (!mountUnits.isEmpty()) {
+            proc.exec(u"systemctl"_s, QStringList({u"--runtime"_s, u"mask"_s, u"--quiet"_s, u"--"_s}) + mountUnits);
+        }
+        // create temporary blank overrides for the mdadm rules
         core.mkpath(u"/run/udev/rules.d"_s);
-        for (const QString &rule : std::as_const(udev_temp_mdadm_rules)) {
+        for (const QString &rule : std::as_const(mdadmRules)) {
             proc.exec(u"touch"_s, {rule});
         }
 
@@ -739,20 +739,8 @@ void MInstall::setupAutoMount(bool enabled)
         }
     } else {
         // enable auto-mount
-        if (udisksd_running) {
-            proc.exec(u"rm"_s, {u"-f"_s, u"/run/udev/rules.d/99-mx-automount-inhibit.rules"_s});
-            proc.exec(u"udevadm"_s, {u"control"_s, u"--reload"_s});
-            // For partitions to appear in the file manager.
-            proc.exec(u"udevadm"_s, {u"trigger"_s});
-        }
-        // clear the rules that were temporarily overridden
-        for (const QString &rule : std::as_const(udev_temp_mdadm_rules)) {
-            proc.shell("rm -f "_L1 + rule); // TODO: check if each rule is a single file name.
-        }
-
-        // Use systemctl to restore that status of any mount points changed above
-        if (have_sysctl && !listMaskedMounts.isEmpty()) {
-            proc.shell(u"systemctl --runtime unmask --quiet -- $MOUNTLIST"_s);
+        if (!AutoMountGuard::release()) {
+            proc.log(u"Failed to fully restore auto-mount."_s, MProcess::LOG_FAIL);
         }
     }
     autoMountEnabled = enabled;

@@ -1,5 +1,6 @@
 target_sources(minstall PRIVATE
 	app.cpp
+	automountguard.cpp automountguard.h
 	autopart.cpp autopart.h
 	base.cpp base.h
 	bootman.cpp bootman.h
