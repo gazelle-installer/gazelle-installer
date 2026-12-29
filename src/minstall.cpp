@@ -509,6 +509,7 @@ bool MInstall::confirmRebootCountdown() noexcept
 }
 
 MInstall::~MInstall() {
+	cleanup();
     if (oobe) delete oobe;
     if (base) delete base;
     if (replacer) delete replacer;
@@ -552,6 +553,7 @@ void MInstall::startup()
             msgbox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
             msgbox.setDefaultButton(QMessageBox::No);
             if (msgbox.exec() != QMessageBox::Yes) {
+				cleanup();
                 exit(EXIT_FAILURE);
             }
         }
@@ -679,8 +681,9 @@ void MInstall::setupAutoMount(bool enabled)
         }
     }
     // check if udisksd is running.
-    bool udisksd_running = false;
-    if (proc.shell(u"ps -e | grep 'udisksd'"_s)) udisksd_running = true;
+    // actually don't bother checking udisks, there are other utilities that might mount with udev signals
+    //bool udisksd_running = false;
+    //if (proc.shell(u"ps -e | grep 'udisksd'"_s)) udisksd_running = true;
     // create a list of rules files that are being temporarily overridden
     QStringList udev_temp_mdadm_rules;
     if (QFileInfo(u"/run/udev"_s).isDir()) {
@@ -711,7 +714,8 @@ void MInstall::setupAutoMount(bool enabled)
             proc.exec(u"touch"_s, {rule});
         }
 
-        if (udisksd_running) {
+        //if (udisksd_running) {
+        // always disable udev signal
             proc.shell(
                 u"echo -e '#\n"
                 u"# This file contains custom mount options for udisks 2.x\n"
@@ -736,15 +740,16 @@ void MInstall::setupAutoMount(bool enabled)
                 );
             proc.exec(u"udevadm"_s, {u"control"_s, u"--reload"_s});
             proc.exec(u"udevadm"_s, {u"trigger"_s, u"--subsystem-match=block"_s});
-        }
+        //}
     } else {
         // enable auto-mount
-        if (udisksd_running) {
+        // always undo things even if udisks isn't running
+        //if (udisksd_running) {
             proc.exec(u"rm"_s, {u"-f"_s, u"/run/udev/rules.d/99-mx-automount-inhibit.rules"_s});
             proc.exec(u"udevadm"_s, {u"control"_s, u"--reload"_s});
             // For partitions to appear in the file manager.
             proc.exec(u"udevadm"_s, {u"trigger"_s});
-        }
+        //}
         // clear the rules that were temporarily overridden
         for (const QString &rule : std::as_const(udev_temp_mdadm_rules)) {
             proc.shell("rm -f "_L1 + rule); // TODO: check if each rule is a single file name.
